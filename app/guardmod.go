@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -23,7 +24,44 @@ type guardSnap struct {
 		End   string `json:"end"`
 		Sec   int    `json:"sec"`
 	} `json:"access"`
-	Devices []guardDev `json:"devices"`
+	Devices    []guardDev     `json:"devices"`
+	Power      *guardPower    `json:"power,omitempty"`
+	PowerLog   []guardPowerEv `json:"power_log"`
+	Net        []guardConn    `json:"net"`
+	Startup    []guardStart   `json:"startup"`
+	StartupNew int            `json:"startup_new"`
+}
+
+type guardPower struct {
+	AC       string `json:"ac"`
+	Percent  int    `json:"percent"`
+	LifeSec  int    `json:"life_sec"`
+	Charging bool   `json:"charging"`
+	Saver    bool   `json:"saver"`
+	Present  bool   `json:"present"`
+}
+
+type guardPowerEv struct {
+	TS   int64  `json:"ts"`
+	Kind string `json:"kind"`
+}
+
+type guardConn struct {
+	Proto      string `json:"proto"`
+	LocalAddr  string `json:"local_addr"`
+	LocalPort  int    `json:"local_port"`
+	RemoteAddr string `json:"remote_addr"`
+	RemotePort int    `json:"remote_port"`
+	State      string `json:"state"`
+	PID        int    `json:"pid"`
+	Process    string `json:"process"`
+}
+
+type guardStart struct {
+	Source  string `json:"source"`
+	Name    string `json:"name"`
+	Command string `json:"command"`
+	IsNew   bool   `json:"is_new"`
 }
 
 type guardDev struct {
@@ -42,6 +80,7 @@ func parseGuardSnap(b []byte) (guardSnap, error) {
 var (
 	guardMod  uintptr
 	guardLock winHandle
+	guardPath string
 	guardFns  struct{ init, snap, known, hide, stop, ver uintptr }
 	guardOK   bool
 	guardCur  guardSnap
@@ -59,7 +98,23 @@ func guardLoad() {
 	if guardOK || !guardOn() {
 		return
 	}
-	path := cfgJoin("svetguard.dll")
+	path := resolveDLLPath("svetguard", "svetguard.dll")
+	if guardMod != 0 && samePath(guardPath, path) && guardFns.init != 0 {
+		if guardBringUp() {
+			return
+		}
+		parkDLL(guardMod, guardLock)
+		guardMod, guardLock, guardPath = 0, 0, ""
+		guardFns = struct{ init, snap, known, hide, stop, ver uintptr }{}
+	} else if guardMod != 0 {
+		if guardFns.stop != 0 {
+			syscallN(guardFns.stop)
+		}
+		parkDLL(guardMod, guardLock)
+		guardMod, guardLock, guardPath = 0, 0, ""
+		guardFns = struct{ init, snap, known, hide, stop, ver uintptr }{}
+		guardOK = false
+	}
 	mod, fns, lock, errStr := openTrustedDLL(path, "svetguard.dll", []string{
 		"svetguard_init", "svetguard_get_snapshot", "svetguard_mark_known",
 		"svetguard_hide_device", "svetguard_shutdown", "svetguard_version",
@@ -80,34 +135,38 @@ func guardLoad() {
 	runtime.KeepAlive(p)
 	if r == 0 {
 		syscallN(fns[4])
-		pFreeLibrary.Call(mod)
-		closeHandle(lock)
+		parkDLL(mod, lock)
 		modSetErr("svetguard", tr("не удалось запустить модуль"))
 		return
 	}
-	guardMod, guardLock = mod, lock
+	guardMod, guardLock, guardPath = mod, lock, path
 	guardFns.init, guardFns.snap, guardFns.known = fns[0], fns[1], fns[2]
 	guardFns.hide, guardFns.stop, guardFns.ver = fns[3], fns[4], fns[5]
 	guardOK = true
 	modSetErr("svetguard", "")
 }
 
+func guardBringUp() bool {
+	dir := svetDataDir()
+	p, _ := utf16PtrFromString(dir)
+	r, _, _ := syscallN(guardFns.init, uintptr(unsafe.Pointer(p)))
+	runtime.KeepAlive(p)
+	if r == 0 {
+		if guardFns.stop != 0 {
+			syscallN(guardFns.stop)
+		}
+		return false
+	}
+	guardOK = true
+	modSetErr("svetguard", "")
+	return true
+}
+
+// guardShutdown останавливает поток и не выгружает DLL: код остаётся отображённым.
 func guardShutdown() bool {
 	if guardFns.stop != 0 {
 		syscallN(guardFns.stop)
 	}
-	if guardMod != 0 && !waitDLLThreads(guardMod, 2*time.Second) {
-		return false
-	}
-	if guardLock != 0 {
-		closeHandle(guardLock)
-		guardLock = 0
-	}
-	if guardMod != 0 {
-		pFreeLibrary.Call(guardMod)
-		guardMod = 0
-	}
-	guardFns = struct{ init, snap, known, hide, stop, ver uintptr }{}
 	guardOK = false
 	return true
 }
@@ -115,21 +174,29 @@ func guardShutdown() bool {
 func guardStop() { guardShutdown() }
 
 func guardInstall(body []byte) bool {
-	path := cfgJoin("svetguard.dll")
-	if guardOK && !guardShutdown() {
+	path, sha, err := writeVersionedDLL("svetguard", body)
+	if err != nil {
 		return false
 	}
-	if swapFile(path, body) != nil {
-		if guardOn() {
-			guardLoad()
+	dllApproveFile("svetguard.dll", sha)
+	setActiveDLL("svetguard", filepath.Base(path))
+	if !guardOn() {
+		return true
+	}
+	if guardOK && samePath(guardPath, path) {
+		return true
+	}
+	guardOK = false
+	if guardMod != 0 && !samePath(guardPath, path) {
+		if guardFns.stop != 0 {
+			syscallN(guardFns.stop)
 		}
-		return false
+		parkDLL(guardMod, guardLock)
+		guardMod, guardLock, guardPath = 0, 0, ""
+		guardFns = struct{ init, snap, known, hide, stop, ver uintptr }{}
 	}
-	if guardOn() {
-		guardLoad()
-		return guardOK
-	}
-	return true
+	guardLoad()
+	return guardOK
 }
 
 func guardMark(mac string, known bool) {
@@ -187,6 +254,31 @@ func guardTick() {
 		showGuardAlert(d)
 		return
 	}
+	guardNoteStartup(s)
+}
+
+var startupSeen = map[string]bool{}
+
+func guardNoteStartup(s guardSnap) {
+	if view == "alert" {
+		return
+	}
+	for _, it := range s.Startup {
+		if !it.IsNew {
+			continue
+		}
+		key := it.Source + "\n" + it.Name + "\n" + it.Command
+		if startupSeen[key] {
+			continue
+		}
+		startupSeen[key] = true
+		body := it.Name
+		if it.Command != "" {
+			body += "\n" + it.Command
+		}
+		showAlert(cAmber, icShieldAlert, tr("Новая программа в автозапуске"), body, 3*time.Minute)
+		return
+	}
 }
 
 func showGuardAlert(d guardDev) {
@@ -217,7 +309,7 @@ func guardBodyH() float64 {
 	if nd > 4 {
 		nd = 4
 	}
-	return 78 + float64(na)*26 + 28 + float64(nd)*46
+	return 78 + float64(na)*26 + 28 + float64(nd)*46 + 48
 }
 
 func drawGuardTab(c canvas, sk skin, x, y, w float64) {
@@ -282,41 +374,51 @@ func drawGuardTab(c canvas, sk skin, x, y, w float64) {
 	devs := s.Devices
 	if len(devs) == 0 {
 		c.text(tr("нет записей"), x+8, y, w-16, 24, 12, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
-		return
-	}
-	if len(devs) > 4 {
-		devs = devs[:4]
-	}
-	for _, d := range devs {
-		sk.card(c, x, y, w, 42, 10)
-		vendor := d.Vendor
-		if vendor == "" {
-			vendor = tr("Неизвестное устройство")
+		y += 28
+	} else {
+		if len(devs) > 4 {
+			devs = devs[:4]
 		}
-		badge := tr("свой")
-		bc := cGreen
-		if d.Status == "new" {
-			badge, bc = tr("новый"), cAmber
+		for _, d := range devs {
+			sk.card(c, x, y, w, 42, 10)
+			vendor := d.Vendor
+			if vendor == "" {
+				vendor = tr("Неизвестное устройство")
+			}
+			badge := tr("свой")
+			bc := cGreen
+			if d.Status == "new" {
+				badge, bc = tr("новый"), cAmber
+			}
+			c.glyph(icWifi, x+6, y+8, 18, 26, 12, sk.sub)
+			c.text(vendor+"  "+d.IP, x+26, y+2, w-136, 20, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+			c.text(d.MAC, x+26, y+20, w-166, 18, 10.5, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
+			bw := textW(badge, 10, fSemibold) + 14
+			c.roundA(x+w-12-bw, y+6, bw, 16, 8, bc, 40)
+			c.text(badge, x+w-12-bw, y+6, bw, 16, 10, fSemibold, bc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+			mine, hide := tr("Это мой"), tr("Скрыть")
+			hw := textW(hide, 10.5, fSemibold) + 12
+			mw := textW(mine, 10.5, fSemibold) + 12
+			hx := x + w - 10 - hw
+			mx := hx - 6 - mw
+			if d.Status == "new" {
+				c.text(mine, mx, y+20, mw, 18, 10.5, fSemibold, cAccent, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+				addHit(&popHits, c, mx, y+18, mw, 20, "gd:known:"+d.MAC)
+			}
+			c.text(hide, hx, y+20, hw, 18, 10.5, fSemibold, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+			addHit(&popHits, c, hx, y+18, hw, 20, "gd:hide:"+d.MAC)
+			y += 46
 		}
-		c.glyph(icWifi, x+6, y+8, 18, 26, 12, sk.sub)
-		c.text(vendor+"  "+d.IP, x+26, y+2, w-136, 20, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
-		c.text(d.MAC, x+26, y+20, w-166, 18, 10.5, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
-		bw := textW(badge, 10, fSemibold) + 14
-		c.roundA(x+w-12-bw, y+6, bw, 16, 8, bc, 40)
-		c.text(badge, x+w-12-bw, y+6, bw, 16, 10, fSemibold, bc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-		mine, hide := tr("Это мой"), tr("Скрыть")
-		hw := textW(hide, 10.5, fSemibold) + 12
-		mw := textW(mine, 10.5, fSemibold) + 12
-		hx := x + w - 10 - hw
-		mx := hx - 6 - mw
-		if d.Status == "new" {
-			c.text(mine, mx, y+20, mw, 18, 10.5, fSemibold, cAccent, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-			addHit(&popHits, c, mx, y+18, mw, 20, "gd:known:"+d.MAC)
-		}
-		c.text(hide, hx, y+20, hw, 18, 10.5, fSemibold, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-		addHit(&popHits, c, hx, y+18, hw, 20, "gd:hide:"+d.MAC)
-		y += 46
 	}
+	y += 8
+	label := tr("Открыть монитор")
+	if s.StartupNew > 0 {
+		label = trf("Открыть монитор · %d", s.StartupNew)
+	}
+	sk.btn(c, x, y, w, 32, hover == "watch", false)
+	c.glyph(icShield, x+6, y, 28, 32, 14, cAccent)
+	c.text(label, x+34, y, w-42, 32, 12.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+	addHit(&popHits, c, x, y, w, 32, "watch")
 }
 
 // modulePill — компактный индикатор мини-виджета.

@@ -90,7 +90,7 @@ pub fn http_get(url: &str, token: &str) -> Result<String, String> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    let ua = wide("Svet/2.12");
+    let ua = wide("Svet/2.14");
     let host_w = wide(host);
     let path_w = wide(path);
     let verb = wide("GET");

@@ -7,17 +7,20 @@
 //! Первый осмотр сети запоминается как база, без тревоги. Новые MAC после неё
 //! приходят в снимке со статусом "new".
 //!
-//! Строка версии файла — `FILE_VER` (1.2.0): она же в снимке JSON и в ресурсе DLL.
-//! `svetguard_version` возвращает поколение ABI, не эту строку: живой Свет.exe 2.12
+//! Строка версии файла — `FILE_VER` (1.3.0): она же в снимке JSON и в ресурсе DLL.
+//! `svetguard_version` возвращает поколение ABI, не эту строку: Свет.exe
 //! принимает только значение 1.
 //!
-//! `svetguard_shutdown` не возвращается, пока фоновый поток не вышел. После этого
-//! библиотеку можно выгрузить (`FreeLibrary`) и загрузить снова.
+//! `svetguard_shutdown` не возвращается, пока фоновый поток не вышел. Хост при
+//! горячей замене файл не выгружает: старый модуль остаётся в памяти до выхода.
 
 mod consent;
-mod seal;
 mod lan;
+mod net;
 mod oui;
+mod power;
+mod seal;
+mod startup;
 mod store;
 
 #[cfg(windows)]
@@ -28,7 +31,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 use store::{classify, hide_device, mark_known, observe_access, snapshot_json, Device, Store};
 
-pub const FILE_VER: &str = "1.2.0";
+pub const FILE_VER: &str = "1.3.0";
 pub const API: u32 = 1;
 
 struct Live {
@@ -40,6 +43,10 @@ struct Live {
     snap: String,
     cam: bool,
     mic: bool,
+    power: power::Track,
+    net: Vec<net::Conn>,
+    startup: Vec<startup::Item>,
+    start_base: startup::Base,
 }
 
 fn blank_live() -> Live {
@@ -49,9 +56,22 @@ fn blank_live() -> Live {
         midnight: 0,
         store: Store::default(),
         devices: Vec::new(),
-        snap: snapshot_json(&Store::default(), &[], 0, 0, false, false, ""),
+        snap: snapshot_json(
+            &Store::default(),
+            &[],
+            0,
+            0,
+            false,
+            false,
+            "",
+            &store::WatchJSON::default(),
+        ),
         cam: false,
         mic: false,
+        power: power::Track::default(),
+        net: Vec::new(),
+        startup: Vec::new(),
+        start_base: startup::Base::default(),
     }
 }
 
@@ -72,7 +92,11 @@ struct Gate {
 
 fn gate() -> &'static Gate {
     static G: OnceLock<Gate> = OnceLock::new();
-    G.get_or_init(|| Gate { stop: AtomicBool::new(false), join: Mutex::new(None), gen: AtomicU32::new(0) })
+    G.get_or_init(|| Gate {
+        stop: AtomicBool::new(false),
+        join: Mutex::new(None),
+        gen: AtomicU32::new(0),
+    })
 }
 
 pub fn join_worker(stop: &AtomicBool, handle: &mut Option<JoinHandle<()>>) {
@@ -87,13 +111,17 @@ fn persist(g: &mut Live) {
         return;
     }
     store::normalize(&mut g.store);
-    store::save(&std::path::PathBuf::from(&g.dir).join("guard_devices.json"), &g.store);
+    store::save(
+        &std::path::PathBuf::from(&g.dir).join("guard_devices.json"),
+        &g.store,
+    );
 }
 
 fn poll_once() {
     let now = unix_now();
     let (today, midnight) = clock(now);
     let (cam_keys, mic_keys, seen) = sample();
+    let (pw, net_rows, found) = sample_extra();
     let mut live_uses = store::live_from_keys("cam", &cam_keys);
     live_uses.extend(store::live_from_keys("mic", &mic_keys));
     let cam = live_uses.iter().any(|u| u.kind == "cam");
@@ -103,16 +131,62 @@ fn poll_once() {
         g.today = today.clone();
         g.midnight = midnight;
     }
-    let day = if g.today.is_empty() { "1970-01-01".to_string() } else { g.today.clone() };
+    let day = if g.today.is_empty() {
+        "1970-01-01".to_string()
+    } else {
+        g.today.clone()
+    };
     observe_access(&mut g.store, &day, &live_uses, now);
     g.devices = classify(&mut g.store, &seen);
     g.cam = cam;
     g.mic = mic;
-    g.snap = snapshot_json(&g.store, &g.devices, now, g.midnight, cam, mic, "");
+    power::observe(&mut g.power, pw, now);
+    g.net = net_rows;
+    let (items, dirty) = startup::diff(&mut g.start_base, &found);
+    g.startup = items;
+    let watch = watch_of(&g);
+    g.snap = snapshot_json(&g.store, &g.devices, now, g.midnight, cam, mic, "", &watch);
     persist(&mut g);
+    if dirty && !g.dir.is_empty() {
+        let path = std::path::PathBuf::from(&g.dir).join("guard_startup.json");
+        let base = g.start_base.clone();
+        startup::save(&path, &base);
+    }
 }
 
-fn sample() -> (Vec<(String, u64, u64)>, Vec<(String, u64, u64)>, Vec<(String, String)>) {
+fn sample_extra() -> (power::Power, Vec<net::Conn>, Vec<startup::Item>) {
+    #[cfg(windows)]
+    {
+        (
+            platform::query_power(),
+            platform::query_net(),
+            platform::query_startup(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        (power::unknown(), Vec::new(), Vec::new())
+    }
+}
+
+fn watch_of(g: &Live) -> store::WatchJSON {
+    let (power, log) = power::to_json(&g.power);
+    let net = net::to_json(&g.net);
+    let (startup, startup_new) = startup::to_json(&g.startup);
+    store::WatchJSON {
+        power,
+        log,
+        net,
+        startup,
+        startup_new,
+    }
+}
+
+fn sample() -> (
+    Vec<(String, u64, u64)>,
+    Vec<(String, u64, u64)>,
+    Vec<(String, String)>,
+) {
     #[cfg(windows)]
     {
         platform::sample()
@@ -130,7 +204,10 @@ fn unix_now() -> i64 {
     }
     #[cfg(not(windows))]
     {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
     }
 }
 
@@ -206,12 +283,15 @@ fn act(mac: &str, known: bool) {
     } else {
         g.devices.retain(|d| d.mac != m);
     }
-    g.snap = snapshot_json(&g.store, &g.devices, now, g.midnight, g.cam, g.mic, "");
+    let watch = watch_of(&g);
+    g.snap = snapshot_json(
+        &g.store, &g.devices, now, g.midnight, g.cam, g.mic, "", &watch,
+    );
     persist(&mut g);
 }
 
-/// Поколение C ABI. Свет.exe 2.12 грузит модуль только если здесь 1.
-/// Номер 1.2.0 — это [`FILE_VER`] в JSON-снимке, а не это число.
+/// Поколение C ABI. Свет.exe грузит модуль только если здесь 1.
+/// Номер 1.3.0 — это [`FILE_VER`] в JSON-снимке, а не это число.
 #[no_mangle]
 pub extern "system" fn svetguard_version() -> u32 {
     API
@@ -225,6 +305,8 @@ pub extern "system" fn svetguard_init(dir: *const u16) -> i32 {
         if !path.is_empty() {
             g.dir = path.clone();
             g.store = store::load(&std::path::PathBuf::from(&path).join("guard_devices.json"));
+            g.start_base =
+                startup::load(&std::path::PathBuf::from(&path).join("guard_startup.json"));
         }
     }
     let g = gate();
@@ -291,7 +373,10 @@ mod tests {
         });
         let mut handle = Some(handle);
         join_worker(&stop, &mut handle);
-        assert!(done.load(Ordering::SeqCst), "поток должен завершиться до возврата");
+        assert!(
+            done.load(Ordering::SeqCst),
+            "поток должен завершиться до возврата"
+        );
         assert!(handle.is_none());
     }
 
@@ -309,10 +394,9 @@ mod tests {
         let got = svetguard_get_snapshot(buf.as_mut_ptr(), n);
         assert_eq!(got, n);
         let snap = String::from_utf8(buf.clone()).expect("utf-8");
-        assert!(snap.contains("\"version\":\"1.2.0\""));
+        assert!(snap.contains(&format!("\"version\":\"{}\"", FILE_VER)));
         assert!(snap.contains("\"api\":1"));
         let short = svetguard_get_snapshot(buf.as_mut_ptr(), n - 1);
         assert_eq!(short, n);
     }
-
 }

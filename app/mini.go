@@ -195,16 +195,29 @@ func drawMini(c canvas) {
 	if !strings.ContainsAny(big, "0123456789") { // слова — не так грубо, как цифры
 		bw = fSemibold
 	}
+	miniHits = nil
 	chipW := 0.0
-	if label, cl, on := modulePill(); on {
+	label, cl, on := modulePill()
+	chipID := ""
+	if btext, bcl, hot, bon := batteryBadge(); bon && (hot || !on) {
+		label, cl, on = btext, bcl, true
+		chipID = "watch"
+	}
+	if on {
 		chipW = textW(label, 10, fSemibold) + 20
 		if chipW > 112 {
 			chipW = 112
 		}
 		cx := W - 8 - chipW
 		c.roundA(cx, 9, chipW, 18, 9, cl, 42)
+		if chipID == "watch" {
+			c.borderA(cx+0.5, 9.5, chipW-1, 17, 9, cl, 180, 1)
+		}
 		c.circle(cx+9, 18, 3.2, cl)
 		c.text(label, cx+14, 9, chipW-18, 18, 10, fSemibold, cl, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+		if chipID != "" {
+			addHit(&miniHits, c, cx, 6, chipW, 24, chipID)
+		}
 	}
 	textRoom := W - 64 - chipW
 	if textRoom < 48 {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"runtime"
 	"time"
 	"unsafe"
@@ -39,6 +40,7 @@ func parseAlertSnap(b []byte) (alertSnap, error) {
 var (
 	alertMod    uintptr
 	alertLock   winHandle
+	alertPath   string
 	alertFns    struct{ init, region, token, snap, stop, ver uintptr }
 	alertOK     bool
 	alertCur    alertSnap
@@ -58,7 +60,23 @@ func alertLoad() {
 	if alertOK || !alertOn() {
 		return
 	}
-	path := cfgJoin("svetalert.dll")
+	path := resolveDLLPath("svetalert", "svetalert.dll")
+	if alertMod != 0 && samePath(alertPath, path) && alertFns.init != 0 {
+		if alertBringUp() {
+			return
+		}
+		parkDLL(alertMod, alertLock)
+		alertMod, alertLock, alertPath = 0, 0, ""
+		alertFns = struct{ init, region, token, snap, stop, ver uintptr }{}
+	} else if alertMod != 0 {
+		if alertFns.stop != 0 {
+			syscallN(alertFns.stop)
+		}
+		parkDLL(alertMod, alertLock)
+		alertMod, alertLock, alertPath = 0, 0, ""
+		alertFns = struct{ init, region, token, snap, stop, ver uintptr }{}
+		alertOK = false
+	}
 	mod, fns, lock, errStr := openTrustedDLL(path, "svetalert.dll", []string{
 		"svetalert_init", "svetalert_set_region", "svetalert_set_token",
 		"svetalert_get_snapshot", "svetalert_shutdown", "svetalert_version",
@@ -79,12 +97,11 @@ func alertLoad() {
 	runtime.KeepAlive(p)
 	if r == 0 {
 		syscallN(fns[4])
-		pFreeLibrary.Call(mod)
-		closeHandle(lock)
+		parkDLL(mod, lock)
 		modSetErr("svetalert", tr("не удалось запустить модуль"))
 		return
 	}
-	alertMod, alertLock = mod, lock
+	alertMod, alertLock, alertPath = mod, lock, path
 	alertFns.init, alertFns.region, alertFns.token = fns[0], fns[1], fns[2]
 	alertFns.snap, alertFns.stop, alertFns.ver = fns[3], fns[4], fns[5]
 	alertOK = true
@@ -97,22 +114,31 @@ func alertLoad() {
 	}
 }
 
+func alertBringUp() bool {
+	dir := svetDataDir()
+	p, _ := utf16PtrFromString(dir)
+	r, _, _ := syscallN(alertFns.init, uintptr(unsafe.Pointer(p)))
+	runtime.KeepAlive(p)
+	if r == 0 {
+		if alertFns.stop != 0 {
+			syscallN(alertFns.stop)
+		}
+		return false
+	}
+	alertOK = true
+	alertPrimed = false
+	alertSetRegion(curCity())
+	alertSetToken()
+	modSetErr("svetalert", "")
+	return true
+}
+
+// alertShutdown останавливает поток и оставляет модуль в памяти.
+// FreeLibrary во время работы снимал бы страницы кода из-под потока (0xC0000005).
 func alertShutdown() bool {
 	if alertFns.stop != 0 {
 		syscallN(alertFns.stop)
 	}
-	if alertMod != 0 && !waitDLLThreads(alertMod, 2*time.Second) {
-		return false
-	}
-	if alertLock != 0 {
-		closeHandle(alertLock)
-		alertLock = 0
-	}
-	if alertMod != 0 {
-		pFreeLibrary.Call(alertMod)
-		alertMod = 0
-	}
-	alertFns = struct{ init, region, token, snap, stop, ver uintptr }{}
 	alertOK = false
 	return true
 }
@@ -123,21 +149,29 @@ func alertStop() {
 }
 
 func alertInstall(body []byte) bool {
-	path := cfgJoin("svetalert.dll")
-	if alertOK && !alertShutdown() {
+	path, sha, err := writeVersionedDLL("svetalert", body)
+	if err != nil {
 		return false
 	}
-	if swapFile(path, body) != nil {
-		if alertOn() {
-			alertLoad()
+	dllApproveFile("svetalert.dll", sha)
+	setActiveDLL("svetalert", filepath.Base(path))
+	if !alertOn() {
+		return true
+	}
+	if alertOK && samePath(alertPath, path) {
+		return true
+	}
+	alertOK = false
+	if alertMod != 0 && !samePath(alertPath, path) {
+		if alertFns.stop != 0 {
+			syscallN(alertFns.stop)
 		}
-		return false
+		parkDLL(alertMod, alertLock)
+		alertMod, alertLock, alertPath = 0, 0, ""
+		alertFns = struct{ init, region, token, snap, stop, ver uintptr }{}
 	}
-	if alertOn() {
-		alertLoad()
-		return alertOK
-	}
-	return true
+	alertLoad()
+	return alertOK
 }
 
 func alertSetRegion(city string) {
