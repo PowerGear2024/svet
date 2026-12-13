@@ -5,6 +5,27 @@ import (
 	"time"
 )
 
+func TestKyivPossible(t *testing.T) {
+	body := []byte(`{"3.1":{"today":{"slots":[
+		{"start":100,"end":200,"type":"Definite"},
+		{"start":400,"end":500,"type":"Possible"},
+		{"start":700,"end":800,"type":"Probable"}
+	],"date":"2026-12-13T00:00:00+02:00","status":"ScheduleApplies"},
+	"tomorrow":{"slots":[],"date":"2026-12-14T00:00:00+02:00","status":"WaitingForSchedule"}}}`)
+	loc := time.FixedZone("EET", 2*3600)
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, loc)
+	s, err := kyivParse(body, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Today.Q["3.1"]) != 1 || s.Today.Q["3.1"][0] != (Interval{100, 200}) {
+		t.Fatalf("шкала: %v", s.Today.Q["3.1"])
+	}
+	if !eq(s.Today.Maybe["3.1"], []Interval{{400, 500}, {700, 800}}) {
+		t.Fatalf("возможно: %v", s.Today.Maybe["3.1"])
+	}
+}
+
 func TestKyivParse(t *testing.T) {
 	body := []byte(`{
  "1.1":{"today":{"slots":[{"start":0,"end":210,"type":"Definite"},{"start":210,"end":510,"type":"NotPlanned"},{"start":510,"end":810,"type":"Definite"},{"start":810,"end":1440,"type":"NotPlanned"}],"date":"2026-12-13T00:00:00+02:00","status":"ScheduleApplies"},

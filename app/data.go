@@ -31,8 +31,12 @@ type Interval struct {
 }
 
 type Day struct {
-	Date   string                `json:"date"` // 2006-01-02
-	Q      map[string][]Interval `json:"q"`
+	Date string                `json:"date"` // 2006-01-02
+	Q    map[string][]Interval `json:"q"`
+	// Maybe — возможное отключение (energy-ua «yellow», YASNO Possible/Probable).
+	// Минуты, которые источник уже считает отключением, лежат и в Q: «Шкала»,
+	// минуты и предупреждения от этого не меняются. «Коло» красит Maybe янтарём.
+	Maybe  map[string][]Interval `json:"maybe,omitempty"`
 	Source string                `json:"source"`
 	// Changed — когда облэнерго поменяло этот день, по очередям.
 	Changed map[string]time.Time `json:"changed,omitempty"`

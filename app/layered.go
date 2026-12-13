@@ -336,6 +336,11 @@ func animTick() {
 	if trayAnimTick(now) {
 		busy = true
 	}
+	// Волна «Кола» живёт в этом же цикле и только пока кольцо на экране:
+	// в «Шкале» и при спрятанном окне флаг ложный, отдельных кадров нет.
+	if ringWaveActive() {
+		busy = true
+	}
 	if !busy {
 		animOn = false
 		stopFramePump()

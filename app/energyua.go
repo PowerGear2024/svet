@@ -159,7 +159,9 @@ type euaPayload struct {
 // energyPage — расписание одной очереди, вынутое из HTML.
 type energyPage struct {
 	Today             []Interval
+	TodayMaybe        []Interval
 	Tomorrow          []Interval
+	TomorrowMaybe     []Interval
 	TodayDate         string // 2006-01-02, пусто если в JSON нет даты
 	TomorrowDate      string
 	TomorrowAvailable bool
@@ -185,14 +187,15 @@ func clampMin(v int) int {
 	return v
 }
 
-// energyOff — отрезки без света. red важнее yellow, yellow важнее green:
-// день режется по всем границам, и на каждом куске побеждает худший статус.
-// yellow тоже считаем отключением: программа умеет только «есть» и «нет»,
-// а «возможно нет» для предупреждения — это нет.
-func energyOff(spans []euaSpan) []Interval {
+// energyZones — отрезки без света и отдельно «возможно нет».
+// red важнее yellow, yellow важнее green: день режется по границам,
+// и на каждом куске побеждает худший статус.
+// yellow входит в off (предупреждения и «Шкала» по-прежнему считают это отключением)
+// и дублируется в maybe — «Коло» красит такой кусок янтарём.
+func energyZones(spans []euaSpan) (off, maybe []Interval) {
 	type raw struct {
 		a, b int
-		off  bool
+		rank int // 2 — точно нет, 1 — возможно
 	}
 	var raws []raw
 	pts := []int{0, 1440}
@@ -205,36 +208,54 @@ func energyOff(spans []euaSpan) []Interval {
 		if a == b {
 			continue
 		}
-		st := strings.ToLower(strings.TrimSpace(s.Status))
-		raws = append(raws, raw{a, b, st == "red" || st == "yellow"})
+		rank := 0
+		switch strings.ToLower(strings.TrimSpace(s.Status)) {
+		case "red":
+			rank = 2
+		case "yellow":
+			rank = 1
+		default:
+			continue
+		}
+		raws = append(raws, raw{a, b, rank})
 		pts = append(pts, a, b)
 	}
 	sort.Ints(pts)
-	var out []Interval
 	prev := -1
 	for _, p := range pts {
 		if p == prev {
 			continue
 		}
 		if prev >= 0 && p > prev {
-			off := false
+			rank := 0
 			for _, r := range raws {
-				if r.off && r.a < p && r.b > prev {
-					off = true
-					break
+				if r.a < p && r.b > prev && r.rank > rank {
+					rank = r.rank
 				}
 			}
-			if off {
-				if n := len(out); n > 0 && out[n-1].B == prev {
-					out[n-1].B = p
-				} else {
-					out = append(out, Interval{prev, p})
-				}
+			if rank >= 1 {
+				off = appendMerge(off, prev, p)
+			}
+			if rank == 1 {
+				maybe = appendMerge(maybe, prev, p)
 			}
 		}
 		prev = p
 	}
-	return out
+	return off, maybe
+}
+
+func appendMerge(out []Interval, a, b int) []Interval {
+	if n := len(out); n > 0 && out[n-1].B == a {
+		out[n-1].B = b
+		return out
+	}
+	return append(out, Interval{a, b})
+}
+
+func energyOff(spans []euaSpan) []Interval {
+	off, _ := energyZones(spans)
+	return off
 }
 
 // parseEnergyHTML достаёт schedulePayload. Нет блока — ошибка разбора.
@@ -247,9 +268,13 @@ func parseEnergyHTML(html string) (energyPage, error) {
 	if err := json.Unmarshal([]byte(strings.TrimSpace(m[1])), &p); err != nil {
 		return energyPage{}, parseErr{fmt.Errorf("energy-ua.info: %v", err)}
 	}
+	offT, mayT := energyZones(p.Today)
+	offN, mayN := energyZones(p.Tomorrow)
 	page := energyPage{
-		Today:             energyOff(p.Today),
-		Tomorrow:          energyOff(p.Tomorrow),
+		Today:             offT,
+		TodayMaybe:        mayT,
+		Tomorrow:          offN,
+		TomorrowMaybe:     mayN,
 		TodayDate:         energyDate(p.Dates.Today),
 		TomorrowDate:      energyDate(p.Dates.Tomorrow),
 		TomorrowAvailable: p.TomorrowAvailable,
@@ -303,6 +328,8 @@ func fetchEnergyUA(city string, now time.Time) (*Sched, error) {
 
 	todayQ := map[string][]Interval{}
 	tomQ := map[string][]Interval{}
+	todayM := map[string][]Interval{}
+	tomM := map[string][]Interval{}
 	var todayDate, tomDate string
 	var netErr, parseError error
 	nOK, nToday, nTom := 0, 0, 0
@@ -327,10 +354,16 @@ func fetchEnergyUA(city string, now time.Time) (*Sched, error) {
 		if g.page.HasToday {
 			nToday++
 			todayQ[g.q] = g.page.Today
+			if len(g.page.TodayMaybe) > 0 {
+				todayM[g.q] = g.page.TodayMaybe
+			}
 		}
 		if g.page.TomorrowAvailable || len(g.page.Tomorrow) > 0 {
 			nTom++
 			tomQ[g.q] = g.page.Tomorrow
+			if len(g.page.TomorrowMaybe) > 0 {
+				tomM[g.q] = g.page.TomorrowMaybe
+			}
 		}
 	}
 	if nOK == 0 {
@@ -355,9 +388,15 @@ func fetchEnergyUA(city string, now time.Time) (*Sched, error) {
 	s := &Sched{Updated: now, City: cityID(city)}
 	if nToday > 0 {
 		s.Today = &Day{Date: todayDate, Q: todayQ, Source: src}
+		if len(todayM) > 0 {
+			s.Today.Maybe = todayM
+		}
 	}
 	if nTom > 0 {
 		s.Tomorrow = &Day{Date: tomDate, Q: tomQ, Source: src}
+		if len(tomM) > 0 {
+			s.Tomorrow.Maybe = tomM
+		}
 	}
 	if s.Today == nil && s.Tomorrow == nil {
 		return nil, noDataErr{fmt.Errorf("energy-ua.info: график не опубликован")}

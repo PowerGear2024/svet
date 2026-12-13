@@ -1,6 +1,6 @@
 package main
 
-// Сутки на главном экране: «Шкала» — полоса 00:00–24:00, «Коло» — кольцо из 48 получасов.
+// Сутки на главном экране: «Шкала» — полоса 00:00–24:00, «Коло» — сплошное светящееся кольцо.
 // Режим один и тот же в меню и в настройках, хранится в config.json.
 
 import (
@@ -14,7 +14,7 @@ const (
 	chartRowH = 34.0
 	chartSumH = 64.0
 	chartGap  = 8.0
-	chartRing = 208.0
+	chartRing = 228.0 // место под подписи часов, чтобы «12:00» не упиралась в край
 )
 
 var chartT0 time.Time // смена шкалы и кола — проявление содержимого
@@ -221,57 +221,6 @@ func drawBarChart(c canvas, sk skin, x, y, w float64, d mainData, now time.Time)
 		c.circle(x+14, yy+(chartRowH-6)/2, 3.2, chartOff)
 		c.marquee(left, x+24, yy, w-36-rw, chartRowH-6, 12, fRegular, sk.text, DT_SINGLELINE|DT_VCENTER)
 		c.text(right, x+w-12-rw, yy, rw, chartRowH-6, 11, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_RIGHT)
-	}
-}
-
-func drawRingChart(c canvas, sk skin, x, y, w float64, d mainData, now time.Time) {
-	cx, cy := x+w/2, y+102
-	const mid, thick = 74.0, 12.0
-	// Сначала свет, потом отключения поверх: иначе соседний зелёный сектор
-	// закрывает тёмный. Зазор ~1.4° — сектора читаются по отдельности.
-	drawHalf := func(off bool) {
-		for k := 0; k < 48; k++ {
-			if halfOff(d.day, k) != off {
-				continue
-			}
-			cl := chartOn
-			if off {
-				cl = chartOff
-			}
-			start := -90 + float64(k)*7.5 + 0.7
-			c.arc(cx, cy, mid, start, 6.1, thick, cl, 255)
-		}
-	}
-	drawHalf(false)
-	drawHalf(true)
-	if tab == 0 {
-		mins := now.Hour()*60 + now.Minute()
-		ang := (-90 + float64(mins)/1440*360) * math.Pi / 180
-		mx := cx + mid*math.Cos(ang)
-		my := cy + mid*math.Sin(ang)
-		c.blob(mx, my, 18, 18, chartOn, 110)
-		c.circle(mx, my, 6, cWhite)
-		c.circleA(mx, my, 2.4, chartOn, 255)
-	}
-	// часовые подписи снаружи кольца
-	for _, h := range []int{0, 3, 6, 9, 12, 15, 18, 21} {
-		ang := (-90 + float64(h)/24*360) * math.Pi / 180
-		lx := cx + 96*math.Cos(ang)
-		ly := cy + 96*math.Sin(ang)
-		lab := hhmm(h * 60)
-		if h == 0 {
-			lab = "00:00"
-		}
-		c.text(lab, lx-22, ly-8, 44, 16, 10, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-	}
-	c.bolt(cx-7, cy-28, 14, chartOn, 255)
-	title := tr("Сегодня")
-	if tab == 1 {
-		title = tr("Завтра")
-	}
-	c.text(title, cx-70, cy-10, 140, 20, 13, fSemibold, cWhite, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-	if tab == 0 {
-		c.text(tr("Сейчас")+" "+now.Format("15:04"), cx-70, cy+10, 140, 18, 11, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
 	}
 }
 

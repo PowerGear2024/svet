@@ -80,6 +80,27 @@ func TestParseEnergyHTMLBrokenJSON(t *testing.T) {
 	}
 }
 
+func TestEnergyMaybe(t *testing.T) {
+	p, err := parseEnergyHTML(energyFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// красный 60–180 перекрывает жёлтый до 180, дальше до 240 — только «возможно»
+	if !eq(p.Today, []Interval{{60, 240}, {300, 360}}) {
+		t.Fatal(p.Today)
+	}
+	if !eq(p.TodayMaybe, []Interval{{180, 240}}) {
+		t.Fatal(p.TodayMaybe)
+	}
+	if len(p.TomorrowMaybe) != 0 {
+		t.Fatal(p.TomorrowMaybe)
+	}
+	off, may := energyZones([]euaSpan{{10, 40, "yellow"}})
+	if !eq(off, []Interval{{10, 40}}) || !eq(may, []Interval{{10, 40}}) {
+		t.Fatalf("жёлтый: %v %v", off, may)
+	}
+}
+
 func TestEnergyOffGreenOnly(t *testing.T) {
 	if iv := energyOff([]euaSpan{{0, 1440, "green"}}); len(iv) != 0 {
 		t.Fatal(iv)
