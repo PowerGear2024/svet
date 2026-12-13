@@ -84,7 +84,7 @@ pub fn local_today() -> (String, i64) {
     (today, local_to_unix(&st))
 }
 
-pub fn http_get(url: &str, token: &str) -> Result<String, String> {
+pub fn http_get(url: &str, token: &str, bearer: bool) -> Result<String, String> {
     let rest = url.strip_prefix("https://").ok_or("https")?;
     let (host, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
@@ -94,11 +94,8 @@ pub fn http_get(url: &str, token: &str) -> Result<String, String> {
     let host_w = wide(host);
     let path_w = wide(path);
     let verb = wide("GET");
-    let hdr = if token.is_empty() {
-        wide("")
-    } else {
-        wide(&format!("Authorization: Bearer {token}\r\n"))
-    };
+    // alerts.in.ua — Bearer. UkraineAlarm — голый токен, без префикса Bearer.
+    let hdr = wide(&crate::alert_headers(token, bearer));
     unsafe {
         let s = WinHttpOpen(ua.as_ptr(), 4, std::ptr::null(), std::ptr::null(), 0);
         let s = if s.is_null() { WinHttpOpen(ua.as_ptr(), 0, std::ptr::null(), std::ptr::null(), 0) } else { s };
@@ -117,8 +114,7 @@ pub fn http_get(url: &str, token: &str) -> Result<String, String> {
             WinHttpCloseHandle(s);
             return Err("request".into());
         }
-        let (hp, hl) = if token.is_empty() { (std::ptr::null(), 0) } else { (hdr.as_ptr(), -1i32 as u32) };
-        if WinHttpSendRequest(r, hp, hl, std::ptr::null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(r, std::ptr::null()) == 0 {
+        if WinHttpSendRequest(r, hdr.as_ptr(), -1i32 as u32, std::ptr::null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(r, std::ptr::null()) == 0 {
             WinHttpCloseHandle(r);
             WinHttpCloseHandle(c);
             WinHttpCloseHandle(s);
