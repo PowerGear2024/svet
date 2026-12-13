@@ -13,8 +13,7 @@
 
 name: release
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch: {}   # запускается вручную; собирает из исходников и подписывает (нужен секрет SVET_SIGN_KEY)
 
 permissions:
   contents: write

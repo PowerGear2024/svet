@@ -1,0 +1,31 @@
+# Публикация уже собранного и подписанного релиза.
+# Файлы app/dist/{Svet.exe, svetstat.dll, latest.json} собираются и подписываются
+# локально (секретный ключ остаётся у вас и в CI не попадает), коммитятся в репозиторий,
+# затем этот workflow прикрепляет их к релизу с номером версии из кода и помечает его «Latest».
+# Запуск вручную: вкладка Actions → «publish-prebuilt» → Run workflow.
+name: publish-prebuilt
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Attach assets to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          ver=$(grep -oP 'appVer\s*=\s*"\K[^"]+' app/ui.go)
+          tag="v$ver"
+          echo "версия $ver, тег $tag"
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "Свет $ver" --notes "Свет $ver"
+          fi
+          gh release upload "$tag" app/dist/Svet.exe app/dist/svetstat.dll app/dist/latest.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --latest --prerelease=false
+          echo "готово"
