@@ -43,7 +43,7 @@ func TestSealRoundtripTamperAndLegacy(t *testing.T) {
 	if !bytes.HasPrefix(raw, []byte(sealMagic)) {
 		t.Fatal("старый JSON не переписан")
 	}
-	raw[12] ^= 0xff
+	raw[len(raw)-1] ^= 0xff
 	if err := os.WriteFile(p, raw, 0644); err != nil {
 		t.Fatal(err)
 	}
