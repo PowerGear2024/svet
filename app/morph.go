@@ -101,13 +101,35 @@ func renderMorph(l *lwin) {
 		uintptr(unsafe.Pointer(&src)), 0, uintptr(unsafe.Pointer(&bl)), 2)
 }
 
+// lerpRect интерполирует прямоугольник. Общий край (левый или правый, верхний или
+// нижний) остаётся на одном пикселе всю дорогу — округление ширины и координаты
+// по отдельности иначе сдвигает его на пиксель.
+func lerpRect(ax, ay, aw, ah, bx, by, bw, bh int, t float64) (x, y, w, h int) {
+	w = int(math.Round(lerp(float64(aw), float64(bw), t)))
+	h = int(math.Round(lerp(float64(ah), float64(bh), t)))
+	switch {
+	case ax+aw == bx+bw:
+		x = ax + aw - w
+	case ax == bx:
+		x = ax
+	default:
+		x = int(math.Round(lerp(float64(ax), float64(bx), t)))
+	}
+	switch {
+	case ay+ah == by+bh:
+		y = ay + ah - h
+	case ay == by:
+		y = ay
+	default:
+		y = int(math.Round(lerp(float64(ay), float64(by), t)))
+	}
+	return
+}
+
 // composeMorph собирает кадр на полпути p (0 — виджет m, 1 — окошко l): место и картинка.
 func composeMorph(l, m *lwin, p float64) (int, int, *surf) {
 	e := easeIO(p)
-	x := int(math.Round(lerp(float64(m.x), float64(l.x), e)))
-	y := int(math.Round(lerp(float64(m.y), float64(l.y), e)))
-	w := int(math.Round(lerp(float64(m.w), float64(l.w), e)))
-	h := int(math.Round(lerp(float64(m.h), float64(l.h), e)))
+	x, y, w, h := lerpRect(m.x, m.y, m.w, m.h, l.x, l.y, l.w, l.h, e)
 	r := lerp(float64(S(18)), float64(S(24)), e)
 
 	// обе картинки в полный размер: окошко и виджет
@@ -117,27 +139,43 @@ func composeMorph(l, m *lwin, p float64) (int, int, *surf) {
 	paintSurf(ms, m.draw, float64(S(m.radius())), m.noise())
 	fs := getSurf(morphKey, w, h)
 
+	// Картинки прижаты к общему краю виджета и окошка, а не к левому верхнему углу кадра:
+	// пока рамка растёт вверх от панели задач, низ картинки остаётся на низе виджета.
+	right := stickRight(m.x, m.w, l.x, l.w)
+	bottom := stickBottom(m.y, m.h, l.y, l.h)
+	popDX, popDY := 0, 0
+	miniDX, miniDY := 0, 0
+	if right {
+		popDX, miniDX = ps.w-w, ms.w-w
+	}
+	if bottom {
+		popDY, miniDY = ps.h-h, ms.h-h
+	}
+
 	// виджет тает в первой половине пути, окошко проявляется из-под него
 	ma := 1 - smooth(0, 0.2, e) // пока рамка почти с виджет — он и виден, потом быстро тает
 	parallelRows(h, func(y0, y1 int) {
 		for yy := y0; yy < y1; yy++ {
 			fy := float64(yy) + 0.5
 			dy := math.Max(math.Max(r-fy, fy-(float64(h)-r)), 0)
+			syP, syM := yy+popDY, yy+miniDY
 			for xx := 0; xx < w; xx++ {
 				o := (yy*w + xx) * 4
 				var px [4]float64
-				if xx < ps.w && yy < ps.h {
-					i := (yy*ps.w + xx) * 4
+				if sx := xx + popDX; sx >= 0 && syP >= 0 && sx < ps.w && syP < ps.h {
+					i := (syP*ps.w + sx) * 4
 					for k := 0; k < 4; k++ {
 						px[k] = float64(ps.pix[i+k])
 					}
 					px[3] = 255 // внутри рамки окошко непрозрачно (его скругление — ниже, своё)
 				}
-				if ma > 0 && xx < ms.w && yy < ms.h {
-					i := (yy*ms.w + xx) * 4
-					a := ma * float64(ms.pix[i+3]) / 255 // скруглённые углы виджета прозрачны
-					for k := 0; k < 3; k++ {
-						px[k] = px[k]*(1-a) + float64(ms.pix[i+k])*ma
+				if ma > 0 {
+					if sx := xx + miniDX; sx >= 0 && syM >= 0 && sx < ms.w && syM < ms.h {
+						i := (syM*ms.w + sx) * 4
+						a := ma * float64(ms.pix[i+3]) / 255 // скруглённые углы виджета прозрачны
+						for k := 0; k < 3; k++ {
+							px[k] = px[k]*(1-a) + float64(ms.pix[i+k])*ma
+						}
 					}
 				}
 				cov := 1.0

@@ -593,7 +593,7 @@ func initWindows() {
 			if pin { // закреплённое окно стоит там, куда его перетащили
 				return clampToScreen(px, py, w, h)
 			}
-			if x, y, ok := placeFromMini(w, h); ok { // растём от мини-виджета
+			if x, y, ok := anchorFromMini(w, h); ok { // растём из виджета, не отрываясь от его края
 				return x, y
 			}
 			wa := workArea()

@@ -249,7 +249,7 @@ func (l *lwin) hide() {
 	startAnim()
 }
 
-// relayout — содержимое изменило высоту: окно остаётся прижатым к низу.
+// relayout — содержимое изменило высоту: окно заново встаёт у того же края.
 func (l *lwin) relayout() {
 	if !l.vis {
 		return
