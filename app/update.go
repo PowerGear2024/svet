@@ -204,7 +204,10 @@ func updCheck() {
 			updSet("error", err.Error())
 			return
 		}
-		updCheckDLL(p) // отдельно: не изменилась ли библиотека (даже если exe та же)
+		if err := updCheckDLL(p); err != nil && !verNewer(p.Version, appVer) {
+			updSet("error", err.Error()) // exe тот же, а библиотеку скачать не вышло
+			return
+		}
 		if !verNewer(p.Version, appVer) || slices.Contains(updBad(), p.Version) {
 			updSet("latest", "")
 			return
@@ -256,35 +259,43 @@ func updCheck() {
 // curDLLHash — SHA-256 установленной библиотеки статистики (hex), или "".
 func curDLLHash() string { return fileSHA(filepath.Join(cfgDir, "svetstat.dll")) }
 
+// dllNeedsUpdate — манифест называет другую библиотеку, чем уже стоит на диске.
+// Пустой установленный хеш — библиотеки ещё нет, её поставит usageStart.
+func dllNeedsUpdate(manifestSHA, installedSHA string) bool {
+	if len(manifestSHA) != 64 || len(installedSHA) != 64 {
+		return false
+	}
+	return !strings.EqualFold(manifestSHA, installedSHA)
+}
+
 // updCheckDLL — есть ли отдельное обновление библиотеки. Если подписанный манифест
 // называет другую (по SHA-256) DLL, чем стоит сейчас, — скачиваем и проверяем её по
 // этому подписанному хешу. exe при этом не трогаем. Первую установку (DLL ещё нет)
 // делает usageStart по встроенному хешу — здесь только обновление уже стоящей.
-func updCheckDLL(p updPayload) {
-	if len(p.DLLSHA) != 64 {
-		return // манифест без библиотеки — нечего обновлять
-	}
-	cur := curDLLHash()
-	if cur == "" || cur == p.DLLSHA {
-		return // не установлена (поставит usageStart) или уже нужная
+func updCheckDLL(p updPayload) error {
+	if !dllNeedsUpdate(p.DLLSHA, curDLLHash()) {
+		return nil
 	}
 	url := p.DLLURL
 	if d := os.Getenv("SVET_UPDATE_DIR"); d != "" {
 		url = filepath.Join(d, "svetstat.dll")
 	} else if !strings.HasPrefix(url, "https://github.com/"+updRepo+"/releases/download/") {
-		return // чужая ссылка — игнорируем
+		return fmt.Errorf("чужая ссылка на библиотеку")
 	}
 	body, err := updFetch(url)
 	if err != nil {
-		return
+		logLine("не удалось скачать svetstat.dll: " + err.Error())
+		return fmt.Errorf("%s", tr("не удалось скачать"))
 	}
 	sum := sha256.Sum256(body)
-	if hex.EncodeToString(sum[:]) != p.DLLSHA || (p.DLLSize > 0 && int64(len(body)) != p.DLLSize) {
-		return // не та или подмена — молча пропускаем до следующей проверки
+	if !strings.EqualFold(hex.EncodeToString(sum[:]), p.DLLSHA) || (p.DLLSize > 0 && int64(len(body)) != p.DLLSize) {
+		logLine("svetstat.dll не совпала с подписью")
+		return fmt.Errorf("файл библиотеки повреждён или подменён")
 	}
 	updMu.Lock()
-	updDllReady, updDllBody, updDllSHA = true, body, p.DLLSHA
+	updDllReady, updDllBody, updDllSHA = true, body, strings.ToLower(p.DLLSHA)
 	updMu.Unlock()
+	return nil
 }
 
 // updApplyDLL ставит проверенную новую библиотеку (поток окон). Если статистика
