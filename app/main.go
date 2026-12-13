@@ -825,6 +825,9 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 				tracking = true
 			}
 			id := hitAt(hwnd, lp)
+			if id == "" && hwnd == popHwnd {
+				id = ringHoverID(int32(int16(lp&0xFFFF)), int32(int16((lp>>16)&0xFFFF)))
+			}
 			if id != hover {
 				hover = id
 				redraw(hwnd)
@@ -839,7 +842,7 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return 0
 		case WM_SETCURSOR:
 			c := uintptr(32512)
-			if hover != "" && hover != "dropclose" && hover != "dropbody" { // рука — только над тем, что нажимается
+			if hover != "" && hover != "dropclose" && hover != "dropbody" && !strings.HasPrefix(hover, "rh:") { // рука — только над тем, что нажимается
 				c = 32649 // рука
 			} else if hwnd == miniHwnd || hwnd == popHwnd && (dragging || isPinned() && view == "main" && !dropOpen && !placesOpen) {
 				c = 32646 // «перемещение»: закреплённое окно можно тянуть

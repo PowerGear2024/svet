@@ -6,7 +6,8 @@ package main
 //   {"20.1": {"today": {"slots": [{"start":0,"end":210,"type":"Definite"}, …],
 //             "date": "2026-12-13T00:00:00+02:00", "status": "ScheduleApplies"},
 //            "tomorrow": {…, "status": "WaitingForSchedule"}, "updatedOn": "…"}, …}
-// start/end — минуты от начала суток; Definite — света нет, NotPlanned — есть.
+// start/end — минуты от начала суток; Definite — света нет, NotPlanned — есть,
+// Possible и Probable — возможно нет (на «Коле» янтарь, в «Шкалу» не попадают).
 
 import (
 	"encoding/json"
@@ -71,13 +72,26 @@ func kyivParse(body []byte, now time.Time) (*Sched, error) {
 			if t, err := time.Parse(time.RFC3339, day.Date); err == nil && dayKey(t.In(now.Location())) != want {
 				continue // графики за другой день (например, вчерашний «сегодня» после полуночи)
 			}
-			var iv []Interval
+			var iv, mb []Interval
 			for _, sl := range day.Slots {
-				if sl.Type == "Definite" && sl.End > sl.Start {
-					iv = append(iv, Interval{max(0, sl.Start), min(1440, sl.End)})
+				if sl.End <= sl.Start {
+					continue
+				}
+				a, b := max(0, sl.Start), min(1440, sl.End)
+				switch strings.ToLower(sl.Type) {
+				case "definite":
+					iv = append(iv, Interval{a, b})
+				case "possible", "probable":
+					mb = append(mb, Interval{a, b})
 				}
 			}
 			d.Q[name] = mergeIv(iv)
+			if len(mb) > 0 {
+				if d.Maybe == nil {
+					d.Maybe = map[string][]Interval{}
+				}
+				d.Maybe[name] = mergeIv(mb)
+			}
 			any = true
 		}
 		if !any {

@@ -17,7 +17,7 @@ const (
 	alertH    = 146.0
 	settingsH = 640.0
 	noticeH   = 180.0 // уведомление внутри того же окна, что и меню
-	appVer    = "2.15"
+	appVer    = "2.16"
 )
 
 const (
@@ -141,6 +141,7 @@ type mainData struct {
 	in      stInfo
 	q       string
 	day     []Interval
+	maybe   []Interval // возможное отключение — на «Коле» янтарь; «Шкала» его не выделяет
 	hasDay  bool
 	upd     string
 	src     string    // откуда график этого дня
@@ -243,6 +244,9 @@ func gather(now time.Time) mainData {
 			d.odd = dd.Odd
 			if q != "" {
 				d.day, d.hasDay = mergeIv(append([]Interval(nil), dd.Q[q]...)), true
+				if dd.Maybe != nil {
+					d.maybe = mergeIv(append([]Interval(nil), dd.Maybe[q]...))
+				}
 				if tab == 0 { // для подписи «больше отключений нет», шкала показывает сутки целиком
 					nm := now.Hour()*60 + now.Minute()
 					left := 0
