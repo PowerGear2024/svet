@@ -593,6 +593,9 @@ func initWindows() {
 			if pin { // закреплённое окно стоит там, куда его перетащили
 				return clampToScreen(px, py, w, h)
 			}
+			if x, y, ok := placeFromMini(w, h); ok { // растём от мини-виджета
+				return x, y
+			}
 			wa := workArea()
 			return int(wa.Right) - w - S(12), max(int(wa.Bottom)-h-S(12), int(wa.Top)+S(4)) // верх не уходит за край экрана
 		},
@@ -603,12 +606,16 @@ func initWindows() {
 		hwnd: alertHwnd, draw: drawAlert,
 		size: func() (float64, float64) { return alertW, alertH },
 		place: func(w, h int) (int, int) {
-			wa := workArea()
-			x, y := int(wa.Right)-w-S(12), int(wa.Bottom)-h-S(12)
-			if popL.shown { // не перекрывать открытое окошко
-				y -= popL.h + S(10)
+			if popL.shown { // окно открыто — уведомление над ним, не перекрывая
+				wa := workArea()
+				x := popL.x + popL.w - w
+				return clampToScreen(x, max(popL.y-h-S(10), int(wa.Top)+S(4)), w, h)
 			}
-			return x, max(y, int(wa.Top)+S(4))
+			if x, y, ok := placeFromMini(w, h); ok { // уведомление появляется от виджета
+				return x, y
+			}
+			wa := workArea()
+			return int(wa.Right) - w - S(12), max(int(wa.Bottom)-h-S(12), int(wa.Top)+S(4))
 		},
 		radius: func() float64 { return 22 },
 		noise:  func() bool { return true },

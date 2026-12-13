@@ -32,6 +32,7 @@ const usageAPI = 2 // какую версию svet_usage_version мы ждём
 
 var (
 	pLoadLibraryEx          = kernel32.NewProc("LoadLibraryExW")
+	pFreeLibrary            = kernel32.NewProc("FreeLibrary")
 	pGetModuleFileName      = kernel32.NewProc("GetModuleFileNameW")
 	pSetDefaultDllDirectory = kernel32.NewProc("SetDefaultDllDirectories")
 
@@ -50,12 +51,30 @@ func hardenDllSearch() {
 	}
 }
 
-func wantSHA() []byte {
-	b, _ := hex.DecodeString(dllSHA)
-	return b
+// dllApprovedPath — файл с SHA-256 библиотеки, одобренной подписанным манифестом
+// обновления (в дополнение к встроенной dllSHA). Пишется только после проверки подписи.
+func dllApprovedPath() string { return filepath.Join(cfgDir, "dllok.txt") }
+
+// dllApprove запоминает хеш DLL из подписанного манифеста как доверенный.
+func dllApprove(hexSHA string) { os.WriteFile(dllApprovedPath(), []byte(hexSHA), 0644) }
+
+// dllTrusted — подлинна ли библиотека: её SHA-256 совпадает либо со встроенной в exe
+// суммой (dllSHA), либо с суммой из подписанного манифеста обновления (одобренной).
+// Так DLL можно обновлять отдельно от exe, не ослабляя защиту: источник доверия —
+// подпись разработчика, а не только встроенный хеш.
+func dllTrusted(sum []byte) bool {
+	if b, err := hex.DecodeString(dllSHA); err == nil && bytes.Equal(sum, b) {
+		return true
+	}
+	if d, err := os.ReadFile(dllApprovedPath()); err == nil {
+		if b, err := hex.DecodeString(strings.TrimSpace(string(d))); err == nil && bytes.Equal(sum, b) {
+			return true
+		}
+	}
+	return false
 }
 
-// dllVerifyFile — SHA-256 файла совпадает со встроенным?
+// dllVerifyFile — SHA-256 файла совпадает с доверенным (встроенным или одобренным)?
 func dllVerifyFile(p string) bool {
 	f, err := os.Open(p)
 	if err != nil {
@@ -66,7 +85,7 @@ func dllVerifyFile(p string) bool {
 	if _, err := io.Copy(sum, f); err != nil {
 		return false
 	}
-	return bytes.Equal(sum.Sum(nil), wantSHA())
+	return dllTrusted(sum.Sum(nil))
 }
 
 // dllSources — откуда взять библиотеку, кроме папки настроек: рядом с программой
@@ -102,7 +121,7 @@ func ensureDLL(p string) bool {
 			continue
 		}
 		sum := sha256.Sum256(body)
-		if !bytes.Equal(sum[:], wantSHA()) {
+		if !dllTrusted(sum[:]) {
 			continue // не та версия или подмена — пропускаем
 		}
 		tmp := p + ".new"
@@ -123,7 +142,7 @@ func lockDLL(p string) (syscall.Handle, bool) {
 	}
 	f := os.NewFile(uintptr(h), p)
 	sum := sha256.New()
-	if _, err := io.Copy(sum, f); err != nil || !bytes.Equal(sum.Sum(nil), wantSHA()) {
+	if _, err := io.Copy(sum, f); err != nil || !dllTrusted(sum.Sum(nil)) {
 		syscall.CloseHandle(h)
 		return 0, false
 	}
@@ -193,4 +212,32 @@ func usageFlush() {
 	if usageOK {
 		syscall.SyscallN(usageFns[1])
 	}
+}
+
+// usageReload заменяет библиотеку на новую (её хеш уже одобрен подписанным манифестом)
+// без перезапуска окна: останавливает счёт, выгружает старую, подменяет файл и грузит
+// снова. Данные статистики лежат отдельным файлом в cfgDir, счёт не теряется.
+// Вызывается из главного потока (updTick по таймеру), как и обычный usageStart.
+func usageReload(body []byte) bool {
+	p := filepath.Join(cfgDir, "svetstat.dll")
+	if usageOK {
+		syscall.SyscallN(usageFns[2]) // сохранить и остановить
+		usageOK = false
+	}
+	if usageLock != 0 {
+		syscall.CloseHandle(usageLock) // отпустить файл, чтобы его можно было заменить
+		usageLock = 0
+	}
+	if usageMod != 0 {
+		pFreeLibrary.Call(usageMod) // выгрузить старую библиотеку
+		usageMod = 0
+	}
+	usageFns = [4]uintptr{}
+	tmp := p + ".new"
+	if os.WriteFile(tmp, body, 0644) != nil || os.Rename(tmp, p) != nil {
+		os.Remove(tmp)
+		return false
+	}
+	usageStart() // заново: ensureDLL/lockDLL проверят новый файл (он уже доверенный)
+	return usageOK
 }

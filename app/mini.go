@@ -39,6 +39,42 @@ func newMini() {
 	}
 }
 
+// miniAnchor — экранный прямоугольник мини-виджета (где он сейчас или будет),
+// чтобы окно и уведомления появлялись от него. ok=false, если виджет выключен.
+func miniAnchor() (x, y, w, h int, ok bool) {
+	if !miniOn() {
+		return 0, 0, 0, 0, false
+	}
+	w, h = S(miniW), S(miniH)
+	mu.Lock()
+	pos, mx, my := cfg.MiniPos, cfg.MiniX, cfg.MiniY
+	mu.Unlock()
+	if pos {
+		x, y = clampToScreen(mx, my, w, h)
+	} else {
+		wa := workArea()
+		x, y = int(wa.Right)-w-S(12), int(wa.Top)+S(12) // по умолчанию — вверху справа
+	}
+	return x, y, w, h, true
+}
+
+// placeFromMini — координаты окна w×h так, чтобы оно «росло» от виджета:
+// правый край по виджету, снизу от него, а если места нет — сверху.
+func placeFromMini(w, h int) (int, int, bool) {
+	ax, ay, aw, ah, ok := miniAnchor()
+	if !ok {
+		return 0, 0, false
+	}
+	wa := workAreaAt(ax+aw/2, ay+ah/2)
+	x := ax + aw - w // выровнять по правому краю виджета
+	y := ay + ah + S(10)
+	if y+h > int(wa.Bottom)-S(4) {
+		y = ay - h - S(10) // снизу не помещается — ставим сверху
+	}
+	cx, cy := clampToScreen(x, y, w, h)
+	return cx, cy, true
+}
+
 // setMini показывает или прячет мини-виджет и запоминает выбор.
 func setMini(on bool) {
 	mu.Lock()

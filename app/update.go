@@ -51,6 +51,11 @@ type updPayload struct {
 	SHA256    string            `json:"sha256"`
 	Mandatory bool              `json:"mandatory"`
 	Notes     map[string]string `json:"notes"`
+	// Библиотека статистики — отдельно от exe. Её SHA-256 здесь подписан тем же
+	// ключом, поэтому DLL можно обновить, не пересобирая exe (и наоборот).
+	DLLURL  string `json:"dll_url,omitempty"`
+	DLLSHA  string `json:"dll_sha256,omitempty"`
+	DLLSize int64  `json:"dll_size,omitempty"`
 }
 
 // updPending — запись о только что поставленной версии (для отката и «Обновлено до»).
@@ -71,6 +76,10 @@ var (
 	updApplyAt time.Time // когда запустили новую копию (ждём, что она нас сменит)
 	updProc    *os.Process
 	updHealthy bool
+
+	updDllReady bool   // скачана и проверена новая библиотека (отдельно от exe)
+	updDllBody  []byte // её содержимое
+	updDllSHA   string // её SHA-256 (из подписанного манифеста)
 )
 
 // updSource — откуда брать latest.json и exe: GitHub или (для проверки) локальная папка.
@@ -195,6 +204,7 @@ func updCheck() {
 			updSet("error", err.Error())
 			return
 		}
+		updCheckDLL(p) // отдельно: не изменилась ли библиотека (даже если exe та же)
 		if !verNewer(p.Version, appVer) || slices.Contains(updBad(), p.Version) {
 			updSet("latest", "")
 			return
@@ -241,6 +251,69 @@ func updCheck() {
 		updState, updFile, updPay = "ready", dst, p
 		updMu.Unlock()
 	}()
+}
+
+// curDLLHash — SHA-256 установленной библиотеки статистики (hex), или "".
+func curDLLHash() string { return fileSHA(filepath.Join(cfgDir, "svetstat.dll")) }
+
+// updCheckDLL — есть ли отдельное обновление библиотеки. Если подписанный манифест
+// называет другую (по SHA-256) DLL, чем стоит сейчас, — скачиваем и проверяем её по
+// этому подписанному хешу. exe при этом не трогаем. Первую установку (DLL ещё нет)
+// делает usageStart по встроенному хешу — здесь только обновление уже стоящей.
+func updCheckDLL(p updPayload) {
+	if len(p.DLLSHA) != 64 {
+		return // манифест без библиотеки — нечего обновлять
+	}
+	cur := curDLLHash()
+	if cur == "" || cur == p.DLLSHA {
+		return // не установлена (поставит usageStart) или уже нужная
+	}
+	url := p.DLLURL
+	if d := os.Getenv("SVET_UPDATE_DIR"); d != "" {
+		url = filepath.Join(d, "svetstat.dll")
+	} else if !strings.HasPrefix(url, "https://github.com/"+updRepo+"/releases/download/") {
+		return // чужая ссылка — игнорируем
+	}
+	body, err := updFetch(url)
+	if err != nil {
+		return
+	}
+	sum := sha256.Sum256(body)
+	if hex.EncodeToString(sum[:]) != p.DLLSHA || (p.DLLSize > 0 && int64(len(body)) != p.DLLSize) {
+		return // не та или подмена — молча пропускаем до следующей проверки
+	}
+	updMu.Lock()
+	updDllReady, updDllBody, updDllSHA = true, body, p.DLLSHA
+	updMu.Unlock()
+}
+
+// updApplyDLL ставит проверенную новую библиотеку (поток окон). Если статистика
+// загружена — перезагружает её на лету; если выключена — просто обновляет файл.
+func updApplyDLL() {
+	updMu.Lock()
+	body, sha := updDllBody, updDllSHA
+	updDllReady, updDllBody = false, nil
+	updMu.Unlock()
+	if len(body) == 0 {
+		return
+	}
+	dllApprove(sha) // доверять новому хешу (он из подписанного манифеста)
+	if usageOn() && usageMod != 0 {
+		if usageReload(body) {
+			logLine("библиотека статистики обновлена (" + sha[:8] + ")")
+			showAlert(cAccent, icRefresh, tr("Модуль статистики обновлён"), "", 20*time.Second)
+		} else {
+			logLine("не удалось обновить библиотеку статистики: " + usageErr)
+		}
+		return
+	}
+	p := filepath.Join(cfgDir, "svetstat.dll") // статистика выключена — обновим файл на диске
+	tmp := p + ".new"
+	if os.WriteFile(tmp, body, 0644) == nil && os.Rename(tmp, p) == nil {
+		logLine("библиотека статистики обновлена на диске (" + sha[:8] + ")")
+	} else {
+		os.Remove(tmp)
+	}
 }
 
 // updSelfTestRun — пробный запуск нового exe без окон.
@@ -328,12 +401,19 @@ func updTick(now time.Time) {
 		updHealthy = true
 		updFinish()
 	}
-	if st != "ready" {
-		return
-	}
 	mu.Lock()
 	auto, notified := !cfg.NoAutoUpdate, cfg.UpdNotified
 	mu.Unlock()
+	// отдельное обновление библиотеки — без перезапуска окна, в тихий момент
+	updMu.Lock()
+	dllReady := updDllReady
+	updMu.Unlock()
+	if dllReady && auto && updQuiet(now) {
+		updApplyDLL()
+	}
+	if st != "ready" {
+		return
+	}
 	h := now.Hour()
 	night := h >= 23 || h < 7
 	justBooted := autoStart && now.Sub(startedAt) < 10*time.Minute
