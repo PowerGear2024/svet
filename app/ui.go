@@ -348,6 +348,9 @@ func popupHeight() float64 {
 	if view == "usage" {
 		return usageHeight()
 	}
+	if view == "watch" {
+		return watchPopupHeight()
+	}
 	d := gather(clock())
 	h := auroraHeight(d)
 	if placesOpen { // окно вырастает под меню адресов
@@ -387,6 +390,10 @@ func drawPopup(c canvas) {
 	}
 	if view == "usage" {
 		drawUsageView(c, sk, W, H)
+		return
+	}
+	if view == "watch" {
+		drawWatch(c, sk, W, H)
 		return
 	}
 	d := gather(clock())
@@ -932,10 +939,6 @@ func drawNotice(c canvas, W, H float64, hits *[]hit) {
 
 func click(hwnd uintptr, id string) {
 	lastClick = id
-	if hwnd == watchHwnd {
-		watchClick(id)
-		return
-	}
 	if hwnd == alertHwnd || view == "alert" && (id == "yes" || id == "no" || id == "ok" || id == "x" || id == "open") {
 		switch id {
 		case "yes":
@@ -1028,17 +1031,11 @@ func click(hwnd uintptr, id string) {
 	case id == "watch":
 		openWatch()
 		return
+	case strings.HasPrefix(id, "watch:"):
+		watchClick(id)
+		return
 	case id == "sw:guard":
-		on := !guardOn()
-		save(func() { cfg.GuardOn = on })
-		if on {
-			moduleKick("svetguard")
-		} else {
-			guardStop()
-			if tab == 4 {
-				switchTab(0)
-			}
-		}
+		setGuardEnabled(!guardOn())
 	case id == "gd:known" || strings.HasPrefix(id, "gd:known:"):
 		mac := guardPend
 		if strings.HasPrefix(id, "gd:known:") {
@@ -1152,6 +1149,9 @@ func escape() {
 			dismissAlert()
 		}
 		return
+	case view == "watch":
+		backToWidget()
+		return
 	case view != "main":
 		view = "main"
 	default:
@@ -1167,6 +1167,9 @@ func key(vk uintptr) {
 	switch {
 	case vk == 0x1B:
 		escape()
+		return
+	case view == "watch":
+		watchKey(vk)
 		return
 	case vk == 0x74: // F5
 		fetch()

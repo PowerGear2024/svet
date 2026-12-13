@@ -94,6 +94,29 @@ func guardOn() bool {
 	return cfg.GuardOn
 }
 
+// guardModuleKick запускает svetguard. Тесты подменяют, чтобы не ходить в сеть.
+var guardModuleKick = moduleKick
+
+// setGuardEnabled — тот же путь, что у переключателя в настройках:
+// конфиг на диск и запуск или остановка svetguard.
+func setGuardEnabled(on bool) {
+	if guardOn() == on {
+		return
+	}
+	mu.Lock()
+	cfg.GuardOn = on
+	saveJSON("config.json", cfg)
+	mu.Unlock()
+	if on {
+		guardModuleKick("svetguard")
+		return
+	}
+	guardStop()
+	if tab == 4 {
+		switchTab(0)
+	}
+}
+
 func guardLoad() {
 	if guardOK || !guardOn() {
 		return

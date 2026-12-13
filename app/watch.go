@@ -7,18 +7,44 @@ import (
 	"time"
 )
 
-// Отдельное стеклянное окно монитора: сеть, автозапуск, питание.
-// Открывается с виджета и возвращается туда же кнопкой или Esc.
+// Монитор компьютера — тот же попап виджета (popL), а не отдельное окно.
+// Кнопка «назад» и Esc возвращают график на месте, ширина остаётся шириной виджета.
 
-const watchW = 500.0
+const (
+	watchMinH = 240.0
+	watchMaxH = 500.0
+
+	watchMargin    = 12.0
+	watchHeadY     = 12.0
+	watchHeadH     = 34.0
+	watchTabGapY   = 8.0
+	watchTabH      = 30.0
+	watchBodyGap   = 10.0
+	watchBannerH   = 34.0
+	watchBannerGap = 8.0
+	watchBottom    = 16.0
+
+	watchNetLead  = 40.0
+	watchNetRow   = 54.0
+	watchNetEmpty = 28.0
+
+	watchBootRow   = 58.0
+	watchBootEmpty = 28.0
+
+	watchPowerCard  = 146.0
+	watchPowerAfter = 158.0 // карточка и зазор до заголовка журнала
+	watchPowerTitle = 26.0
+	watchPowerLog   = 30.0
+	watchPowerNone  = 50.0
+
+	watchOffCard = 158.0
+)
 
 var (
-	watchHwnd   uintptr
-	watchL      *lwin
-	watchHits   []hit
-	watchTab    int
-	watchScroll float64
-	miniHits    []hit
+	watchTab      int
+	watchScroll   float64
+	watchScrollT  float64
+	watchScrollAt time.Time
 
 	watchTabNet   = [3]string{"Сеть", "Мережа", "Network"}
 	watchTabBoot  = [3]string{"Автозапуск", "Автозапуск", "Startup"}
@@ -34,50 +60,250 @@ func watchPhrase(row [3]string) string {
 	return row[i]
 }
 
-func watchHeight() float64 {
-	wa := workArea()
-	full := 620.0
-	limit := float64(wa.Bottom-wa.Top)/scale - 24
-	if limit < 280 {
-		limit = 280
-	}
-	if limit < full {
-		return limit
-	}
-	return full
+// textMeasured — ширина от GDI. На сборке без WinAPI DrawText не считает
+// и оставляет прямоугольник 10000: такое значение не используем для вёрстки.
+func textMeasured(w float64) bool {
+	return w > 0 && w < 4000 && !math.IsNaN(w)
 }
 
+// watchChrome — шапка и вкладки, которые целиком входят в ширину виджета.
+type watchChrome struct {
+	backX, backW, backSize         float64
+	labelX, labelW                 float64
+	titleX, titleW, titleSize      float64
+	tabX, tabY, tabW, tabH, tabGap float64
+	tabSize, tabIcon, tabPad       float64
+}
+
+func layoutWatchChrome(W float64, back, title string, tabs [3]string, measure func(string, float64, int) float64) watchChrome {
+	ch := watchChrome{backX: watchMargin, tabY: watchTabsY(), tabH: watchTabH}
+	iconW, padR, gap := 22.0, 10.0, 8.0
+	backSizes := []float64{12.5, 12, 11.5, 11, 10.5, 10}
+	titleSizes := []float64{13, 12.5, 12, 11.5, 11, 10.5, 10}
+	fitted := false
+	for _, bs := range backSizes {
+		bw := measure(back, bs, fSemibold)
+		if !textMeasured(bw) {
+			bw = 78
+		}
+		for _, ts := range titleSizes {
+			tw := measure(title, ts, fSemibold)
+			if !textMeasured(tw) {
+				tw = 140
+			}
+			backW := iconW + bw + padR
+			titleX := watchMargin + backW + gap
+			avail := W - watchMargin - titleX
+			if avail+0.5 < tw {
+				continue
+			}
+			ch.backW, ch.backSize = backW, bs
+			ch.labelX, ch.labelW = watchMargin+iconW, bw
+			ch.titleX, ch.titleW, ch.titleSize = titleX, avail, ts
+			fitted = true
+			break
+		}
+		if fitted {
+			break
+		}
+	}
+	if !fitted {
+		bs, ts := 10.0, 10.0
+		bw := measure(back, bs, fSemibold)
+		if !textMeasured(bw) {
+			bw = 70
+		}
+		tw := measure(title, ts, fSemibold)
+		if !textMeasured(tw) {
+			tw = 120
+		}
+		backW := iconW + bw + padR
+		titleX := watchMargin + backW + gap
+		avail := W - watchMargin - titleX
+		if avail < tw {
+			backW = math.Max(iconW+24, W-2*watchMargin-gap-tw)
+			titleX = watchMargin + backW + gap
+			avail = W - watchMargin - titleX
+			bw = math.Max(8, backW-iconW-padR)
+		}
+		ch.backW, ch.backSize = backW, bs
+		ch.labelX, ch.labelW = watchMargin+iconW, bw
+		ch.titleX, ch.titleW, ch.titleSize = titleX, math.Max(0, avail), ts
+	}
+
+	type tabOpt struct{ size, icon, pad, gap float64 }
+	opts := []tabOpt{
+		{12, 15, 6, 6},
+		{11.5, 14, 5, 6},
+		{11, 14, 4, 5},
+		{11, 0, 5, 6},
+		{10.5, 0, 4, 6},
+		{10.5, 0, 4, 4},
+		{10, 0, 3, 4},
+	}
+	chosen := opts[len(opts)-1]
+	for _, o := range opts {
+		inner := W - 2*watchMargin
+		tabW := (inner - 2*o.gap) / 3
+		ok := true
+		for _, lab := range tabs {
+			tw := measure(lab, o.size, fSemibold)
+			if !textMeasured(tw) {
+				ok = true
+				break
+			}
+			if tw > tabRoom(tabW, o.icon, o.pad)+0.4 {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			chosen = o
+			break
+		}
+	}
+	ch.tabGap = chosen.gap
+	ch.tabW = (W - 2*watchMargin - 2*ch.tabGap) / 3
+	ch.tabX = watchMargin
+	ch.tabSize, ch.tabIcon, ch.tabPad = chosen.size, chosen.icon, chosen.pad
+	return ch
+}
+
+func tabRoom(tabW, icon, pad float64) float64 {
+	room := tabW - pad*2
+	if icon > 0 {
+		room -= icon + 3
+	}
+	return room
+}
+
+func watchTabsY() float64 { return watchHeadY + watchHeadH + watchTabGapY }
+
+func watchShowsBanner() bool {
+	return guardOn() && watchShowsUpgrade()
+}
+
+func watchBodyTop() float64 {
+	y := watchTabsY() + watchTabH + watchBodyGap
+	if watchShowsBanner() {
+		y += watchBannerH + watchBannerGap
+	}
+	return y
+}
+
+// watchPaneH — высота содержимого активной вкладки, без шапки и нижнего поля.
+func watchPaneH() float64 {
+	if !guardOn() {
+		return watchOffCard
+	}
+	switch watchTab {
+	case 0:
+		n := len(guardCur.Net)
+		if n > 80 {
+			n = 80
+		}
+		if n == 0 {
+			return watchNetLead + watchNetEmpty
+		}
+		return watchNetLead + float64(n)*watchNetRow
+	case 1:
+		n := len(guardCur.Startup)
+		if n > 80 {
+			n = 80
+		}
+		if n == 0 {
+			return watchBootEmpty
+		}
+		return float64(n) * watchBootRow
+	default:
+		if !guardOK || guardCur.Power == nil {
+			return watchPowerNone
+		}
+		n := len(guardCur.PowerLog)
+		if n > 16 {
+			n = 16
+		}
+		h := watchPowerAfter + watchPowerTitle
+		if n == 0 {
+			return h + 24
+		}
+		return h + float64(n)*watchPowerLog
+	}
+}
+
+// watchNaturalH — высота по содержимому, ещё без ограничения min/max.
+func watchNaturalH() float64 {
+	return watchBodyTop() + watchPaneH() + watchBottom
+}
+
+// watchPopupHeight — высота попапа в мониторе: по содержимому, между компактным
+// минимумом и потолком, выше которого список крутится колесом.
+func watchPopupHeight() float64 {
+	h := watchNaturalH()
+	if h < watchMinH {
+		return watchMinH
+	}
+	if h > watchMaxH {
+		return watchMaxH
+	}
+	return h
+}
+
+func watchScrollMax() float64 {
+	viewH := watchPopupHeight() - watchBodyTop() - watchBottom
+	if viewH < 1 {
+		viewH = 1
+	}
+	max := watchPaneH() - viewH
+	if max < 0 {
+		return 0
+	}
+	return max
+}
+
+func watchNeedsScroll() bool { return watchScrollMax() > 0.5 }
+
+// openWatch переключает уже открытый попап в монитор или показывает его в этом виде.
+// Отдельного окна больше нет: место на экране — то же, что у графика.
 func openWatch() {
-	if watchL == nil {
-		return
-	}
-	watchScroll = 0
-	if popL != nil && popL.shown {
-		popL.hide()
-	}
+	watchScroll, watchScrollT = 0, 0
+	dropOpen = false
+	placesOpen, rmArm = false, -1
+	view = "watch"
 	watchRefresh()
 	requestGuardUpgrade()
-	refreshMotion()
-	watchL.show()
-	call(pSetForegroundWindow, watchHwnd)
-}
-
-func backToWidget() {
-	if watchL != nil && (watchL.shown || watchL.vis) {
-		watchL.hide()
-	}
 	if popL == nil {
 		return
 	}
-	if !popL.shown {
-		hover = ""
-		if view == "" {
-			view = "main"
-		}
+	if popL.shown {
 		refreshMotion()
-		popL.show()
+		popL.relayout()
 		call(pSetForegroundWindow, popHwnd)
+		return
 	}
+	growPopup(false)
+}
+
+// backToWidget возвращает график в том же окне.
+func backToWidget() {
+	if view != "watch" {
+		return
+	}
+	view = "main"
+	watchScroll, watchScrollT = 0, 0
+	hover = ""
+	if popL != nil && popL.vis {
+		popL.relayout()
+	}
+}
+
+// popupHidden — попап досмотрел закрытие. Монитор не остаётся включённым у спрятанного окна.
+func popupHidden() {
+	if view != "watch" {
+		return
+	}
+	view = "main"
+	watchScroll, watchScrollT = 0, 0
 }
 
 func watchRefresh() {
@@ -88,26 +314,41 @@ func watchRefresh() {
 			}
 		}
 	}
-	if watchL != nil && watchL.vis {
-		watchL.relayout()
+	if view == "watch" && popL != nil && popL.vis {
+		popL.relayout()
 	}
 }
 
+// watchWheelBy двигает цель прокрутки. false — крутить нечего или цель не изменилась.
+func watchWheelBy(d float64) bool {
+	max := watchScrollMax()
+	if max <= 0 {
+		changed := watchScroll != 0 || watchScrollT != 0
+		watchScroll, watchScrollT = 0, 0
+		return changed
+	}
+	next := watchScrollT + d
+	if next < 0 {
+		next = 0
+	}
+	if next > max {
+		next = max
+	}
+	if next == watchScrollT {
+		return false
+	}
+	watchScrollT = next
+	return true
+}
+
 func watchWheel(d float64) {
-	watchScroll += d
-	if watchScroll < 0 {
-		watchScroll = 0
+	if view != "watch" || !watchWheelBy(d) {
+		return
 	}
-	max := watchInnerH() - watchViewH()
-	if max < 0 {
-		max = 0
+	if popL != nil && popL.vis {
+		popL.relayout()
 	}
-	if watchScroll > max {
-		watchScroll = max
-	}
-	if watchL != nil {
-		watchL.relayout()
-	}
+	startAnim()
 }
 
 func watchClick(id string) {
@@ -115,39 +356,48 @@ func watchClick(id string) {
 	case id == "watch:back":
 		backToWidget()
 		return
+	case id == "watch:on":
+		setGuardEnabled(true)
+		watchScroll, watchScrollT = 0, 0
 	case id == "watch:refresh":
 		watchRefresh()
-	case id == "watch:tab:0" || id == "watch:tab:1" || id == "watch:tab:2":
+	case id == "watch:tab:0", id == "watch:tab:1", id == "watch:tab:2":
 		n := int(id[len(id)-1] - '0')
 		if n != watchTab {
-			watchTab, watchScroll = n, 0
+			watchTab = n
+			watchScroll, watchScrollT = 0, 0
 		}
 	default:
 		return
 	}
-	if watchL != nil {
-		watchL.relayout()
+	if popL != nil && popL.vis {
+		popL.relayout()
 	}
 }
 
 func watchKey(vk uintptr) {
 	switch vk {
-	case 0x1B: // Esc
-		backToWidget()
 	case 0x74: // F5
 		watchRefresh()
 	case 0x25: // ←
 		if watchTab > 0 {
 			watchTab--
-			watchScroll = 0
-			watchL.relayout()
+			watchScroll, watchScrollT = 0, 0
+		} else {
+			return
 		}
 	case 0x27: // →
 		if watchTab < 2 {
 			watchTab++
-			watchScroll = 0
-			watchL.relayout()
+			watchScroll, watchScrollT = 0, 0
+		} else {
+			return
 		}
+	default:
+		return
+	}
+	if popL != nil && popL.vis {
+		popL.relayout()
 	}
 }
 
@@ -229,7 +479,7 @@ func requestGuardUpgrade() {
 		return
 	}
 	modSetBusy("svetguard", true)
-	moduleKick("svetguard")
+	guardModuleKick("svetguard")
 }
 
 func watchShowsUpgrade() bool {
@@ -239,128 +489,127 @@ func watchShowsUpgrade() bool {
 	return guardOn() || guardOK || modBusy("svetguard") || moduleQueued("svetguard")
 }
 
-func watchHead() float64 {
-	if watchShowsUpgrade() {
-		return 152
+func watchChaseScroll(viewH float64) {
+	max := watchPaneH() - viewH
+	if max < 0 {
+		max = 0
 	}
-	return 108
-}
-
-func watchViewH() float64 {
-	h := watchHeight() - watchHead() - 12
-	if h < 40 {
-		h = 40
+	if watchScrollT < 0 {
+		watchScrollT = 0
 	}
-	return h
-}
-
-// watchBackMetrics — ширина кнопки «назад»: значок, весь текст и поля, без «…».
-func watchBackMetrics(label string) (btnX, btnW, labelX, labelW float64) {
-	tw := textW(label, 13, fSemibold)
-	btnX = 16
-	labelX = 50
-	labelW = tw + 4
-	btnW = (labelX - btnX) + labelW + 14
-	return
-}
-
-func watchInnerH() float64 {
-	switch watchTab {
-	case 0:
-		n := len(guardCur.Net)
-		if n < 1 {
-			n = 1
-		}
-		if n > 80 {
-			n = 80
-		}
-		return 40 + float64(n)*54
-	case 1:
-		n := len(guardCur.Startup)
-		if n < 1 {
-			n = 1
-		}
-		if n > 80 {
-			n = 80
-		}
-		return 12 + float64(n)*58
-	default:
-		n := len(guardCur.PowerLog)
-		if n < 1 {
-			n = 1
-		}
-		if n > 16 {
-			n = 16
-		}
-		return 196 + float64(n)*30
+	if watchScrollT > max {
+		watchScrollT = max
 	}
-}
-
-func drawWatch(c canvas) {
-	watchHits = nil
-	W, H := watchW, watchHeight()
-	if watchL != nil && watchL.vis {
-		H = watchL.curH()
+	if dt := time.Since(watchScrollAt).Seconds(); dt < 0.2 && motionOn {
+		watchScroll += (watchScrollT - watchScroll) * (1 - math.Exp(-dt*16))
+	} else {
+		watchScroll = watchScrollT
 	}
-	sk := curSkin()
-	sk.panel(c, W, H, 24)
-	back := watchPhrase(watchBackLbl)
-	bx, bw, tx, tw := watchBackMetrics(back)
-	hot := hover == "watch:back"
-	sk.btn(c, bx, 16, bw, 36, hot, false)
-	c.glyph(icBack, bx+2, 16, 28, 36, 16, sk.text)
-	c.text(back, tx, 16, tw, 36, 13, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
-	addHit(&watchHits, c, bx, 16, bw, 36, "watch:back")
-	titleX := bx + bw + 12
-	c.text(tr("Монитор компьютера"), titleX, 16, W-titleX-16, 36, 13, fSemibold, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
-
-	tabs := [][3]string{watchTabNet, watchTabBoot, watchTabPower}
-	icons := []iconID{icRouter, icSparkles, icPower}
-	gap := 8.0
-	tabW := (W - 32 - gap*2) / 3
-	for i, row := range tabs {
-		x := 16 + float64(i)*(tabW+gap)
-		id := "watch:tab:" + string(rune('0'+i))
-		on := watchTab == i
-		sk.btn(c, x, 62, tabW, 32, hover == id, on)
-		c.glyph(icons[i], x+6, 62, 26, 32, 14, sk.text)
-		c.text(watchPhrase(row), x+30, 62, tabW-36, 32, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
-		addHit(&watchHits, c, x, 62, tabW, 32, id)
-	}
-
-	top := 108.0
-	if watchShowsUpgrade() {
-		msg := tr("Обновляю модуль Сторож…")
-		c.roundA(16, top, W-32, 34, 12, cWhite, 18)
-		c.glyph(icRefresh, 22, top, 26, 34, 13, cAccent)
-		c.text(msg, 50, top, W-78, 34, 12.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
-		top = watchHead()
-	}
-	viewH := H - top - 12
-	if viewH < 40 {
-		viewH = 40
-	}
-	maxScroll := watchInnerH() - viewH
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	if watchScroll > maxScroll {
-		watchScroll = maxScroll
+	if math.Abs(watchScroll-watchScrollT) < 0.3 {
+		watchScroll = watchScrollT
 	}
 	if watchScroll < 0 {
 		watchScroll = 0
 	}
+	if watchScroll > max {
+		watchScroll = max
+	}
+	watchScrollAt = time.Now()
+}
+
+func drawWatch(c canvas, sk skin, W, H float64) {
+	back := watchPhrase(watchBackLbl)
+	title := tr("Монитор компьютера")
+	tabs := [3]string{watchPhrase(watchTabNet), watchPhrase(watchTabBoot), watchPhrase(watchTabPower)}
+	ch := layoutWatchChrome(W, back, title, tabs, textW)
+
+	hot := hover == "watch:back"
+	sk.btn(c, ch.backX, watchHeadY, ch.backW, watchHeadH, hot, false)
+	c.glyph(icBack, ch.backX, watchHeadY, 22, watchHeadH, 15, sk.text)
+	c.text(back, ch.labelX, watchHeadY, ch.labelW, watchHeadH, ch.backSize, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
+	addHit(&popHits, c, ch.backX, watchHeadY, ch.backW, watchHeadH, "watch:back")
+	c.text(title, ch.titleX, watchHeadY, ch.titleW, watchHeadH, ch.titleSize, fSemibold, sk.sub, DT_SINGLELINE|DT_VCENTER)
+
+	icons := []iconID{icRouter, icSparkles, icPower}
+	for i, lab := range tabs {
+		x := ch.tabX + float64(i)*(ch.tabW+ch.tabGap)
+		id := "watch:tab:" + string(rune('0'+i))
+		sk.btn(c, x, ch.tabY, ch.tabW, ch.tabH, hover == id, watchTab == i)
+		if ch.tabIcon > 0 {
+			c.glyph(icons[i], x+ch.tabPad-1, ch.tabY, ch.tabIcon+2, ch.tabH, ch.tabIcon-1, sk.text)
+			c.text(lab, x+ch.tabPad+ch.tabIcon+2, ch.tabY, ch.tabW-ch.tabPad*2-ch.tabIcon-2, ch.tabH, ch.tabSize, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
+		} else {
+			c.text(lab, x+ch.tabPad, ch.tabY, ch.tabW-ch.tabPad*2, ch.tabH, ch.tabSize, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+		}
+		addHit(&popHits, c, x, ch.tabY, ch.tabW, ch.tabH, id)
+	}
+
+	top := watchTabsY() + watchTabH + watchBodyGap
+	if watchShowsBanner() {
+		msg := tr("Обновляю модуль Сторож…")
+		c.roundA(watchMargin, top, W-2*watchMargin, watchBannerH, 12, cWhite, 18)
+		c.glyph(icRefresh, watchMargin+6, top, 26, watchBannerH, 13, cAccent)
+		c.text(msg, watchMargin+34, top, W-2*watchMargin-46, watchBannerH, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
+		top += watchBannerH + watchBannerGap
+	}
+	viewH := H - top - watchBottom
+	if viewH < 1 {
+		viewH = 1
+	}
+	watchChaseScroll(viewH)
 	y := top - watchScroll
-	restore := c.clipIn(12, top, W-24, viewH)
-	switch watchTab {
-	case 0:
-		drawWatchNet(c, sk, 16, y, W-32, top, top+viewH)
-	case 1:
-		drawWatchStartup(c, sk, 16, y, W-32, top, top+viewH)
-	default:
-		drawWatchPower(c, sk, 16, y, W-32, top, top+viewH)
+	restore := c.clipIn(watchMargin-4, top, W-(watchMargin-4)*2, viewH)
+	if !guardOn() {
+		drawWatchGuardOff(c, sk, watchMargin, y, W-2*watchMargin)
+	} else {
+		switch watchTab {
+		case 0:
+			drawWatchNet(c, sk, watchMargin, y, W-2*watchMargin, top, top+viewH)
+		case 1:
+			drawWatchStartup(c, sk, watchMargin, y, W-2*watchMargin, top, top+viewH)
+		default:
+			drawWatchPower(c, sk, watchMargin, y, W-2*watchMargin, top, top+viewH)
+		}
 	}
 	restore()
+}
+
+func drawWatchGuardOff(c canvas, sk skin, x, y, w float64) {
+	h := watchOffCard
+	sk.card(c, x, y, w, h, 16)
+	c.borderA(x+0.5, y+0.5, w-1, h-1, 16, cAmber, 110, 1.2)
+	c.glyph(icShieldAlert, x+14, y+12, 26, 28, 16, cAmber)
+	c.text(tr("Сторож выключен"), x+44, y+12, w-58, 28, 14, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
+	c.text(tr("Включите Сторожа, чтобы отслеживать сеть, автозапуск и питание."), x+16, y+46, w-32, 50, 12.5, fRegular, sk.sub, DT_WORDBREAK)
+
+	id := "watch:on"
+	bx, by, bw, bh := x+14, y+h-14-36, w-28, 36.0
+	c.roundA(bx, by, bw, bh, bh/2, cAccent, 235)
+	c.borderA(bx+0.5, by+0.5, bw-1, bh-1, bh/2, cWhite, 70, 1)
+	if hover == id {
+		c.roundA(bx, by, bw, bh, bh/2, cWhite, 36)
+	}
+	label := tr("Включить Сторожа")
+	size := 13.0
+	for size > 10.5 {
+		tw := textW(label, size, fSemibold)
+		if !textMeasured(tw) || tw <= bw-56 {
+			break
+		}
+		size -= 0.5
+	}
+	tw := textW(label, size, fSemibold)
+	if !textMeasured(tw) {
+		tw = math.Min(bw-56, 150)
+	}
+	group := 22 + 8 + tw
+	gx := bx + (bw-group)/2
+	if gx < bx+8 {
+		gx = bx + 8
+	}
+	c.glyph(icShield, gx, by, 22, bh, 14, cWhite)
+	c.text(label, gx+26, by, tw+4, bh, size, fSemibold, cWhite, DT_SINGLELINE|DT_VCENTER)
+	addHit(&popHits, c, bx, by, bw, bh, id)
 }
 
 func hitRow(y, h, top, bot float64) bool {
@@ -368,20 +617,29 @@ func hitRow(y, h, top, bot float64) bool {
 }
 
 func drawWatchNet(c canvas, sk skin, x, y, w, top, bot float64) {
+	label := tr("Обновить список")
+	tw := textW(label, 11, fSemibold)
+	if !textMeasured(tw) {
+		tw = 100
+	}
+	bw := tw + 34
+	if bw > w {
+		bw = w
+	}
 	if hitRow(y, 32, top, bot) {
 		id := "watch:refresh"
-		sk.btn(c, x+w-132, y, 132, 30, hover == id, false)
-		c.glyph(icRefresh, x+w-130, y, 26, 30, 13, sk.text)
-		c.text(tr("Обновить список"), x+w-106, y, 100, 30, 11, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
-		addHit(&watchHits, c, x+w-132, y, 132, 30, id)
+		sk.btn(c, x+w-bw, y, bw, 30, hover == id, false)
+		c.glyph(icRefresh, x+w-bw+2, y, 26, 30, 13, sk.text)
+		c.text(label, x+w-bw+26, y, bw-32, 30, 11, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
+		addHit(&popHits, c, x+w-bw, y, bw, 30, id)
 	}
-	y += 40
+	y += watchNetLead
 	rows := guardCur.Net
 	if len(rows) > 80 {
 		rows = rows[:80]
 	}
 	if len(rows) == 0 {
-		c.text(tr("Нет активных соединений"), x+8, y, w-16, 28, 13, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
+		c.text(tr("Нет активных соединений"), x+8, y, w-16, watchNetEmpty, 13, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
 		return
 	}
 	for _, n := range rows {
@@ -413,7 +671,7 @@ func drawWatchNet(c canvas, sk skin, x, y, w, top, bot float64) {
 			}
 			c.text(line, x+12, y+24, w-24, 18, 11, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 		}
-		y += 54
+		y += watchNetRow
 	}
 }
 
@@ -423,7 +681,7 @@ func drawWatchStartup(c canvas, sk skin, x, y, w, top, bot float64) {
 		rows = rows[:80]
 	}
 	if len(rows) == 0 {
-		c.text(tr("Нет элементов автозапуска"), x+8, y, w-16, 28, 13, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
+		c.text(tr("Нет элементов автозапуска"), x+8, y, w-16, watchBootEmpty, 13, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
 		return
 	}
 	for _, it := range rows {
@@ -448,7 +706,7 @@ func drawWatchStartup(c canvas, sk skin, x, y, w, top, bot float64) {
 			}
 			c.text(cmd, x+12, y+26, w-24, 18, 11, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 		}
-		y += 58
+		y += watchBootRow
 	}
 }
 
@@ -474,8 +732,8 @@ func drawWatchPower(c canvas, sk skin, x, y, w, top, bot float64) {
 		c.text(moduleStatusLine("svetguard"), x+8, y+28, w-16, 22, 11, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 		return
 	}
-	if hitRow(y, 150, top, bot) {
-		sk.card(c, x, y, w, 146, 16)
+	if hitRow(y, watchPowerCard, top, bot) {
+		sk.card(c, x, y, w, watchPowerCard, 16)
 		title := tr("Питание неизвестно")
 		cl := sk.sub
 		icon := icPower
@@ -486,14 +744,14 @@ func drawWatchPower(c canvas, sk skin, x, y, w, top, bot float64) {
 			title, cl, icon = tr("От батареи"), cAmber, icBattery
 		}
 		c.glyph(icon, x+12, y+14, 28, 28, 18, cl)
-		c.text(title, x+46, y+12, w-160, 28, 16, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
+		c.text(title, x+46, y+12, w-130, 28, 15, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 		pct := "—"
 		if p.Percent >= 0 {
 			pct = strconv.Itoa(p.Percent) + "%"
 		} else if !p.Present {
 			pct = tr("Заряда нет")
 		}
-		c.text(pct, x+w-120, y+12, 108, 28, 16, fBold, cl, DT_SINGLELINE|DT_VCENTER|DT_RIGHT)
+		c.text(pct, x+w-78, y+12, 66, 28, 15, fBold, cl, DT_SINGLELINE|DT_VCENTER|DT_RIGHT)
 		bar := 0.0
 		if p.Percent > 0 {
 			bar = float64(p.Percent) / 100
@@ -526,9 +784,9 @@ func drawWatchPower(c canvas, sk skin, x, y, w, top, bot float64) {
 			c.text(extra, x+16, y+98, w-32, 22, 12, fSemibold, cl, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 		}
 	}
-	y += 158
+	y += watchPowerAfter
 	c.text(tr("Переходы питания"), x+4, y, w-8, 22, 11, fSemibold, sk.dim, DT_SINGLELINE|DT_VCENTER)
-	y += 26
+	y += watchPowerTitle
 	log := guardCur.PowerLog
 	if len(log) == 0 {
 		c.text(tr("нет записей"), x+8, y, w-16, 24, 12, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
@@ -551,6 +809,6 @@ func drawWatchPower(c canvas, sk skin, x, y, w, top, bot float64) {
 			c.text(when, x+8, y, 78, 26, 12, fSemibold, sk.sub, DT_SINGLELINE|DT_VCENTER)
 			c.text(what, x+90, y, w-98, 26, 12, fRegular, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 		}
-		y += 30
+		y += watchPowerLog
 	}
 }

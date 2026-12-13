@@ -18,6 +18,7 @@ const (
 var (
 	miniHwnd uintptr
 	miniL    *lwin
+	miniHits []hit
 )
 
 func newMini() {
