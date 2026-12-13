@@ -149,7 +149,30 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 	}
 	c.blob(16+tw/2, 110, tw/2+34, 34, P[0], uint8(60+30*pulse(3.2)))
 	c.text(d.in.big, 16, 82, W-32, 54, bs, bw, sk.text, DT_SINGLELINE|DT_VCENTER)
-	c.marquee(d.in.caption, 16, 135, W-32, 18, 12, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER)
+	capW := W - 32
+	if text, cl, hot, on := batteryBadge(); on {
+		bw := math.Min(156, textW(text, 11, fSemibold)+30)
+		bx := W - 16 - bw
+		a := uint8(42)
+		if hot {
+			a = 96
+		}
+		c.roundA(bx, 133, bw, 22, 11, cl, a)
+		if hot {
+			c.borderA(bx+0.5, 133.5, bw-1, 21, 11, cl, 210, 1.3)
+		}
+		icon := icPower
+		if hot {
+			icon = icBattery
+		}
+		c.glyph(icon, bx+2, 133, 20, 22, 13, cl)
+		c.text(text, bx+22, 133, bw-28, 22, 11, fSemibold, cl, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+		addHit(&popHits, c, bx, 131, bw, 26, "watch")
+		if bx-22 > 40 {
+			capW = bx - 22
+		}
+	}
+	c.marquee(d.in.caption, 16, 135, capW, 18, 12, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER)
 
 	// стеклянная плашка
 	// при смене вкладки окно плавно меняет высоту — плашка едет вместе с ним

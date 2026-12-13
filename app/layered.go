@@ -313,7 +313,10 @@ func animTick() {
 	now := time.Now()
 	miniYield()
 	busy := false
-	for _, l := range []*lwin{popL, alertL, miniL} {
+	for _, l := range []*lwin{popL, alertL, miniL, watchL} {
+		if l == nil {
+			continue
+		}
 		if l.step(now) {
 			busy = true
 		}
@@ -347,6 +350,10 @@ func redraw(h uintptr) {
 		alertL.render()
 	case miniHwnd:
 		miniL.render()
+	case watchHwnd:
+		if watchL != nil {
+			watchL.render()
+		}
 	}
 }
 

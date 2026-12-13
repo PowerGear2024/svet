@@ -268,7 +268,7 @@ func updCheck() {
 }
 
 // curDLLHash — SHA-256 установленной библиотеки статистики (hex), или "".
-func curDLLHash() string { return fileSHA(filepath.Join(cfgDir, "svetstat.dll")) }
+func curDLLHash() string { return fileSHA(resolveDLLPath("svetstat", "svetstat.dll")) }
 
 // dllNeedsUpdate — манифест называет другую библиотеку, чем уже стоит на диске.
 // Пустой установленный хеш — библиотеки ещё нет, её поставит usageStart.
@@ -333,13 +333,12 @@ func updApplyDLL() {
 			logLine("не удалось обновить библиотеку статистики: " + usageErr)
 		}
 	} else {
-		p := filepath.Join(cfgDir, "svetstat.dll") // статистика выключена — обновим файл на диске
-		tmp := p + ".new"
-		if os.WriteFile(tmp, body, 0644) == nil && os.Rename(tmp, p) == nil {
+		// Модуль не загружен: кладём версию рядом, канонический svetstat.dll не затираем под загруженным файлом.
+		if path, got, err := writeVersionedDLL("svetstat", body); err == nil {
+			setActiveDLL("svetstat", filepath.Base(path))
 			ok = true
+			sha = got
 			logLine("библиотека статистики обновлена на диске (" + sha[:8] + ")")
-		} else {
-			os.Remove(tmp)
 		}
 	}
 	if !ok {

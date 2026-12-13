@@ -17,7 +17,7 @@ const (
 	alertH    = 146.0
 	settingsH = 640.0
 	noticeH   = 180.0 // уведомление внутри того же окна, что и меню
-	appVer    = "2.13"
+	appVer    = "2.14"
 )
 
 const (
@@ -928,6 +928,10 @@ func drawNotice(c canvas, W, H float64, hits *[]hit) {
 
 func click(hwnd uintptr, id string) {
 	lastClick = id
+	if hwnd == watchHwnd {
+		watchClick(id)
+		return
+	}
 	if hwnd == alertHwnd || view == "alert" && (id == "yes" || id == "no" || id == "ok" || id == "x" || id == "open") {
 		switch id {
 		case "yes":
@@ -1017,6 +1021,9 @@ func click(hwnd uintptr, id string) {
 				switchTab(0)
 			}
 		}
+	case id == "watch":
+		openWatch()
+		return
 	case id == "sw:guard":
 		on := !guardOn()
 		save(func() { cfg.GuardOn = on })

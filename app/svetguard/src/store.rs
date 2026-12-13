@@ -334,7 +334,27 @@ pub fn hhmm(unix: i64, midnight: i64) -> String {
     format!("{:02}:{:02}", sec / 3600, (sec % 3600) / 60)
 }
 
-pub fn snapshot_json(store: &Store, devices: &[Device], now: i64, midnight: i64, cam: bool, mic: bool, err: &str) -> String {
+pub struct WatchJSON {
+    pub power: String,
+    pub log: String,
+    pub net: String,
+    pub startup: String,
+    pub startup_new: i32,
+}
+
+impl Default for WatchJSON {
+    fn default() -> Self {
+        Self {
+            power: r#"{"ac":"unknown","percent":-1,"life_sec":-1,"charging":false,"saver":false,"present":false}"#.into(),
+            log: "[]".into(),
+            net: "[]".into(),
+            startup: "[]".into(),
+            startup_new: 0,
+        }
+    }
+}
+
+pub fn snapshot_json(store: &Store, devices: &[Device], now: i64, midnight: i64, cam: bool, mic: bool, err: &str, watch: &WatchJSON) -> String {
     let mut access = String::new();
     for (i, a) in store.access.iter().enumerate() {
         if i > 0 {
@@ -364,12 +384,17 @@ pub fn snapshot_json(store: &Store, devices: &[Device], now: i64, midnight: i64,
         ));
     }
     format!(
-        r#"{{"ok":{ok},"version":"{ver}","api":1,"cam":{cam},"mic":{mic},"error":"{}","access":[{access}],"devices":[{devs}]}}"#,
+        r#"{{"ok":{ok},"version":"{ver}","api":1,"cam":{cam},"mic":{mic},"error":"{}","access":[{access}],"devices":[{devs}],"power":{power},"power_log":{log},"net":{net},"startup":{startup},"startup_new":{startup_new}}}"#,
         json_escape(err),
         ver = crate::FILE_VER,
         ok = if err.is_empty() { "true" } else { "false" },
         cam = if cam { "true" } else { "false" },
         mic = if mic { "true" } else { "false" },
+        power = watch.power,
+        log = watch.log,
+        net = watch.net,
+        startup = watch.startup,
+        startup_new = watch.startup_new,
     )
 }
 
@@ -417,7 +442,7 @@ mod tests {
         save(&path, &s);
         let loaded = load(&path);
         assert!(loaded.access.iter().any(|a| a.app == "Zoom" && a.kind == "mic"));
-        let snap = snapshot_json(&loaded, &[], 1_400, 0, false, false, "");
+        let snap = snapshot_json(&loaded, &[], 1_400, 0, false, false, "", &WatchJSON::default());
         assert!(snap.contains("Zoom"));
         assert!(snap.contains("\"ok\":true"));
         assert!(snap.contains(&format!("\"version\":\"{}\"", crate::FILE_VER)));
@@ -449,10 +474,11 @@ mod tests {
         assert_eq!(loaded.access[0].app, "Zoom \"A\"\\x");
         assert_eq!(loaded.access[1].app, "Ім'я\nпроги");
         let dev = Device { ip: "192.168.0.2".into(), mac: "02:00:00:00:00:01".into(), vendor: "Приватний MAC".into(), status: "new".into() };
-        let snap = snapshot_json(&loaded, &[dev], 10, 0, false, false, "кавычка \" и \\");
+        let snap = snapshot_json(&loaded, &[dev], 10, 0, false, false, "кавычка \" и \\", &WatchJSON::default());
         assert!(snap.contains("Приватний MAC"));
         assert!(snap.contains(r#"кавычка \" и \\"#));
-        assert!(snap.contains("\"version\":\"1.2.0\""));
+        assert!(snap.contains(&format!("\"version\":\"{}\"", crate::FILE_VER)));
+        assert!(snap.contains(r#""startup_new":0"#));
         let _ = fs::remove_dir_all(dir);
     }
 

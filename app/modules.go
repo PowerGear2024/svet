@@ -427,7 +427,7 @@ func swapFile(path string, body []byte) error {
 
 func moduleFileTrusted(id string) bool {
 	name := id + ".dll"
-	return dllTrustedFile(name, fileSum(filepath.Join(cfgDir, name)))
+	return dllTrustedFile(name, fileSum(resolveDLLPath(id, name)))
 }
 
 func fileSum(path string) []byte {
@@ -462,17 +462,25 @@ func moduleKick(id string) {
 			modSetErr(id, tr("модуль ещё не выложен"))
 			return
 		}
-		path := filepath.Join(cfgDir, m.Filename)
+		path := resolveDLLPath(id, m.Filename)
 		if !strings.EqualFold(fileSHA(path), m.SHA256) {
 			body, ferr := fetchSignedModule(m)
 			if ferr != nil {
 				modSetErr(id, tr("не удалось скачать"))
 				return
 			}
-			if swapFile(path, body) != nil {
+			// Уже загруженный файл не перезаписываем: новую сборку ставит поток окон.
+			if moduleLoadedPath(id) != "" {
+				stageModule(stagedMod{id: id, body: body, meta: m, notify: fileSHA(path) != "", from: modLocalVer(id)})
+				modSetErr(id, "")
+				return
+			}
+			saved, _, err := writeVersionedDLL(id, body)
+			if err != nil {
 				modSetErr(id, tr("не удалось сохранить модуль"))
 				return
 			}
+			setActiveDLL(id, filepath.Base(saved))
 		}
 		dllApproveFile(m.Filename, m.SHA256)
 		modRemember(id, m.Version, m.SHA256)
@@ -491,7 +499,7 @@ func updStageExtras(p updPayload) {
 		if !ok {
 			continue
 		}
-		path := filepath.Join(cfgDir, m.Filename)
+		path := resolveDLLPath(id, m.Filename)
 		sha := fileSHA(path)
 		dl, upd := modulePlan(m.SHA256, m.Version, sha, modLocalVer(id), sha != "")
 		if !dl && !upd {

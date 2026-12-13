@@ -155,6 +155,7 @@ func main() {
 	base, _ := os.UserConfigDir()
 	cfgDir = filepath.Join(base, "SvetUzhgorod")
 	os.MkdirAll(cfgDir, 0755)
+	cleanupVersionedDLLs()
 	crashLogInit()
 	firstRun := false
 	if _, err := os.Stat(filepath.Join(cfgDir, "config.json")); os.IsNotExist(err) {
@@ -186,7 +187,7 @@ func main() {
 	for _, c := range []struct {
 		name  string
 		style uint32
-	}{{"SvetMain", 0}, {"SvetPopup", 0}, {"SvetAlert", 0}, {"SvetMini", 0}} {
+	}{{"SvetMain", 0}, {"SvetPopup", 0}, {"SvetAlert", 0}, {"SvetMini", 0}, {"SvetWatch", 0}} {
 		wc := WNDCLASSEX{Style: c.style, WndProc: cb, Instance: hInst, Cursor: arrow, ClassName: wstr(c.name)}
 		wc.Size = uint32(unsafe.Sizeof(wc))
 		call(pRegisterClassEx, uintptr(unsafe.Pointer(&wc)))
@@ -198,6 +199,8 @@ func main() {
 		0, 0, uintptr(S(alertW)), uintptr(S(alertH)), 0, 0, hInst, 0)
 	miniHwnd = call(pCreateWindowEx, WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_LAYERED, wptr("SvetMini"), wptr("Свет"), WS_POPUP,
 		0, 0, uintptr(S(miniW)), uintptr(S(miniH)), 0, 0, hInst, 0)
+	watchHwnd = call(pCreateWindowEx, WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED, wptr("SvetWatch"), wptr("Свет"), WS_POPUP,
+		0, 0, uintptr(S(watchW)), uintptr(S(watchHeight())), 0, 0, hInst, 0)
 	initWindows()
 	taskbarMsg = call(pRegisterWindowMessage, wptr("TaskbarCreated"))
 
@@ -614,6 +617,18 @@ func initWindows() {
 		radius: func() float64 { return 22 },
 		noise:  func() bool { return true },
 	}
+	watchL = &lwin{
+		hwnd: watchHwnd, activate: true, draw: drawWatch,
+		size: func() (float64, float64) { return watchW, watchHeight() },
+		place: func(w, h int) (int, int) {
+			wa := workArea()
+			x := int(wa.Left) + (int(wa.Right-wa.Left)-w)/2
+			y := int(wa.Top) + (int(wa.Bottom-wa.Top)-h)/2
+			return clampToScreen(x, y, w, h)
+		},
+		radius: func() float64 { return 24 },
+		noise:  func() bool { return true },
+	}
 }
 
 func showPopup() {
@@ -746,7 +761,7 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			trayUpdate(true)
 			return 0
 		}
-	case hwnd == popHwnd || hwnd == alertHwnd || hwnd == miniHwnd:
+	case hwnd == popHwnd || hwnd == alertHwnd || hwnd == miniHwnd || hwnd == watchHwnd:
 		switch msg {
 		case WM_ERASEBKGND:
 			return 1
@@ -758,6 +773,9 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		case WM_KEYDOWN:
 			if hwnd == popHwnd {
 				key(wp)
+			}
+			if hwnd == watchHwnd {
+				watchKey(wp)
 			}
 			return 0
 		case WM_ACTIVATE:
@@ -771,6 +789,9 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			}
 			if hwnd == popHwnd && view == "cities" {
 				scrollCities(-float64(int16(wp>>16)) / 120 * 48)
+			}
+			if hwnd == watchHwnd {
+				watchWheel(-float64(int16(wp>>16)) / 120 * 48)
 			}
 			return 0
 		case 0x0102: // WM_CHAR — набор в поиске города
@@ -830,6 +851,10 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 				return 0
 			}
 			if hwnd == miniHwnd { // клик по мини-виджету — открыть или закрыть окошко
+				if hitAt(hwnd, lp) == "watch" {
+					openWatch()
+					return 0
+				}
 				if popL.shown {
 					hidePopup()
 				} else if time.Since(lastHide) > 400*time.Millisecond {
@@ -840,6 +865,10 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			click(hwnd, hitAt(hwnd, lp))
 			return 0
 		case WM_CLOSE:
+			if hwnd == watchHwnd {
+				backToWidget()
+				return 0
+			}
 			if hwnd == popHwnd || view == "alert" {
 				if view == "alert" {
 					dismissAlert()
@@ -856,13 +885,15 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 }
 
 func hitAt(hwnd, lp uintptr) string {
-	if hwnd == miniHwnd {
-		return ""
-	}
 	x, y := int32(int16(lp&0xFFFF)), int32(int16((lp>>16)&0xFFFF))
 	hs := popHits
-	if hwnd == alertHwnd {
+	switch hwnd {
+	case alertHwnd:
 		hs = alertHits
+	case watchHwnd:
+		hs = watchHits
+	case miniHwnd:
+		hs = miniHits
 	}
 	for _, h := range hs {
 		if x >= h.r.Left && x < h.r.Right && y >= h.r.Top && y < h.r.Bottom {

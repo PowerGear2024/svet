@@ -44,6 +44,7 @@ var (
 	pNtQueryInformationThread = newLazyDLL("ntdll.dll").NewProc("NtQueryInformationThread")
 
 	usageMod  uintptr    // загруженная библиотека
+	usagePath string     // путь загруженного файла; его не перезаписываем
 	usageFns  [4]uintptr // start, flush, stop, version
 	usageLock winHandle  // открытый файл библиотеки: держим, чтобы его не подменили
 	usageOK   bool       // библиотека загружена и считает
@@ -115,7 +116,17 @@ func dllSources() []string {
 	// Без этого самопроверка зависела от скачивания с GitHub (и падала, если релиза
 	// с этой версией ещё нет или нет сети). Подлинность всё равно проверяется по хешу.
 	if base, err := os.UserConfigDir(); err == nil {
-		src = append(src, filepath.Join(base, "SvetUzhgorod", "svetstat.dll"))
+		main := filepath.Join(base, "SvetUzhgorod")
+		src = append(src, filepath.Join(main, "svetstat.dll"))
+		// Горячая замена кладёт новую сборку рядом, каноническое имя может остаться старым.
+		if ents, err := os.ReadDir(main); err == nil {
+			for _, e := range ents {
+				n := e.Name()
+				if versionedDLLNameOK(n) && strings.HasPrefix(strings.ToLower(n), "svetstat-") {
+					src = append(src, filepath.Join(main, n))
+				}
+			}
+		}
 	}
 	if d := os.Getenv("SVET_UPDATE_DIR"); d != "" {
 		src = append(src, filepath.Join(d, "svetstat.dll"))
@@ -192,9 +203,10 @@ func usageFail(msg string, mod uintptr) {
 	usageErr = msg
 	usageOK = false
 	if mod != 0 {
-		pFreeLibrary.Call(mod)
+		pFreeLibrary.Call(mod) // поток ещё не запускали: выгрузка безопасна
 	}
 	usageMod = 0
+	usagePath = ""
 	usageFns = [4]uintptr{}
 	if usageLock != 0 {
 		closeHandle(usageLock)
@@ -207,10 +219,19 @@ func usageStart() {
 	if usageOK || !usageOn() {
 		return
 	}
-	p := filepath.Join(cfgDir, "svetstat.dll")
+	canon := filepath.Join(cfgDir, "svetstat.dll")
+	p := canon
+	if vp := resolveDLLPath("svetstat", "svetstat.dll"); !samePath(vp, canon) && dllVerifyFile(vp) {
+		p = vp
+	}
 	if usageMod == 0 {
-		if !ensureDLL(p) {
-			usageErr = "библиотека статистики не найдена (нет сети?)"
+		if samePath(p, canon) {
+			if !ensureDLL(p) {
+				usageErr = "библиотека статистики не найдена (нет сети?)"
+				return
+			}
+		} else if !dllVerifyFile(p) {
+			usageErr = "файл не прошёл проверку подлинности"
 			return
 		}
 		h, ok := lockDLL(p)
@@ -249,6 +270,7 @@ func usageStart() {
 			return
 		}
 		usageMod = m
+		usagePath = p
 	}
 	dir, err := utf16PtrFromString(cfgDir)
 	if err != nil {
@@ -280,17 +302,20 @@ func usageFlush() {
 }
 
 // waitDLLThreads ждёт, пока потоки, начатые внутри модуля, выйдут из него.
-// Старая svetstat.dll по stop только постит WM_QUIT и сразу возвращается:
-// FreeLibrary в этот момент выгружает код, на котором поток ещё стоит.
+// Любая неудача осмотра — отказ (fail closed): лучше не решать, что модуль пуст.
+// Горячая замена DLL больше не вызывает FreeLibrary; функция остаётся предохранителем.
 func waitDLLThreads(mod uintptr, d time.Duration) bool {
-	base, size := moduleSpan(mod)
-	if size == 0 {
-		time.Sleep(200 * time.Millisecond)
-		return true
+	base, size, ok := moduleSpan(mod)
+	if !ok || size == 0 {
+		return false
 	}
 	deadline := time.Now().Add(d)
 	for {
-		if len(threadsInModule(base, size)) == 0 {
+		ids, ok := threadsInModule(base, size)
+		if !ok {
+			return false
+		}
+		if len(ids) == 0 {
 			return true
 		}
 		if !time.Now().Before(deadline) {
@@ -300,23 +325,23 @@ func waitDLLThreads(mod uintptr, d time.Duration) bool {
 	}
 }
 
-func moduleSpan(mod uintptr) (uintptr, uint32) {
+func moduleSpan(mod uintptr) (uintptr, uint32, bool) {
 	var mi struct {
 		Base  uintptr
 		Size  uint32
 		Entry uintptr
 	}
 	r, _, _ := pGetModuleInformation.Call(^uintptr(0), mod, uintptr(unsafe.Pointer(&mi)), unsafe.Sizeof(mi))
-	if r == 0 {
-		return 0, 0
+	if r == 0 || mi.Size == 0 {
+		return 0, 0, false
 	}
-	return mi.Base, mi.Size
+	return mi.Base, mi.Size, true
 }
 
-func threadsInModule(base uintptr, size uint32) []uint32 {
+func threadsInModule(base uintptr, size uint32) ([]uint32, bool) {
 	snap, _, _ := pCreateToolhelp32Snapshot.Call(4 /*TH32CS_SNAPTHREAD*/, 0)
 	if snap == 0 || snap == ^uintptr(0) {
-		return nil
+		return nil, false
 	}
 	defer pCloseHandle.Call(snap)
 	var te struct {
@@ -331,50 +356,53 @@ func threadsInModule(base uintptr, size uint32) []uint32 {
 	r, _, _ := pThread32First.Call(snap, uintptr(unsafe.Pointer(&te)))
 	for r != 0 {
 		if te.Owner == uint32(pid) && te.TID != uint32(me) {
-			if h, _, _ := pOpenThread.Call(0x0800 /*THREAD_QUERY_LIMITED_INFORMATION*/, 0, uintptr(te.TID)); h != 0 {
-				var start uintptr
-				st, _, _ := pNtQueryInformationThread.Call(h, 9 /*ThreadQuerySetWin32StartAddress*/, uintptr(unsafe.Pointer(&start)), unsafe.Sizeof(start), 0)
-				pCloseHandle.Call(h)
-				if st == 0 && start >= base && start < base+uintptr(size) {
-					out = append(out, te.TID)
-				}
+			h, _, _ := pOpenThread.Call(0x0800 /*THREAD_QUERY_LIMITED_INFORMATION*/, 0, uintptr(te.TID))
+			if h == 0 {
+				return nil, false
+			}
+			var start uintptr
+			st, _, _ := pNtQueryInformationThread.Call(h, 9 /*ThreadQuerySetWin32StartAddress*/, uintptr(unsafe.Pointer(&start)), unsafe.Sizeof(start), 0)
+			pCloseHandle.Call(h)
+			if st != 0 {
+				return nil, false
+			}
+			if start >= base && start < base+uintptr(size) {
+				out = append(out, te.TID)
 			}
 		}
 		te.Size = uint32(unsafe.Sizeof(te))
 		r, _, _ = pThread32Next.Call(snap, uintptr(unsafe.Pointer(&te)))
 	}
-	return out
+	return out, true
 }
 
-// usageReload заменяет библиотеку на новую (её хеш уже одобрен подписанным манифестом)
-// без перезапуска окна: останавливает счёт, дожидается её потока, выгружает,
-// подменяет файл и грузит снова. Данные статистики лежат отдельным файлом в cfgDir.
-// Вызывается из главного потока (updTick по таймеру), как и обычный usageStart.
+// usageReload ставит новую библиотеку рядом (svetstat-<sha8>.dll), останавливает
+// счёт и переключает указатели. Старый модуль не выгружается: FreeLibrary во время
+// горячей замены давал 0xC0000005, когда поток ещё стоял на его коде.
+// Вызывается из главного потока (updTick), как и обычный usageStart.
 func usageReload(body []byte) bool {
-	p := filepath.Join(cfgDir, "svetstat.dll")
-	if usageFns[2] != 0 {
-		syscallN(usageFns[2]) // сохранить и остановить, в новой DLL — дождаться потока
-	}
-	usageOK = false
-	if usageMod != 0 && !waitDLLThreads(usageMod, 2*time.Second) {
-		usageErr = "поток библиотеки не завершился"
-		return false // не выгружаем код, на котором поток ещё выполняется
-	}
-	if usageLock != 0 {
-		closeHandle(usageLock) // отпустить файл, чтобы его можно было заменить
-		usageLock = 0
-	}
-	if usageMod != 0 {
-		pFreeLibrary.Call(usageMod)
-		usageMod = 0
-	}
-	usageFns = [4]uintptr{}
-	tmp := p + ".new"
-	if os.WriteFile(tmp, body, 0644) != nil || os.Rename(tmp, p) != nil {
-		os.Remove(tmp)
-		usageStart() // файл не сменился — вернуть прежнюю библиотеку
+	path, sha, err := writeVersionedDLL("svetstat", body)
+	if err != nil {
+		usageErr = "не удалось сохранить модуль"
 		return false
 	}
-	usageStart() // заново: ensureDLL/lockDLL проверят новый файл (он уже доверенный)
+	dllApprove(sha)
+	dllApproveFile("svetstat.dll", sha)
+	setActiveDLL("svetstat", filepath.Base(path))
+	if usageOK && samePath(usagePath, path) {
+		return true
+	}
+	if usageFns[2] != 0 {
+		syscallN(usageFns[2])
+	}
+	usageOK = false
+	if usageMod != 0 && !samePath(usagePath, path) {
+		parkDLL(usageMod, usageLock)
+		usageMod = 0
+		usageLock = 0
+		usagePath = ""
+		usageFns = [4]uintptr{}
+	}
+	usageStart()
 	return usageOK
 }
