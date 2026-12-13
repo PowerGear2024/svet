@@ -22,9 +22,50 @@ impl Default for Hist {
     }
 }
 
+/// Короче двух опросов (30 с × 2) в журнал не пишем: такой отрезок — дребезг, не тревога.
+pub const MIN_SPAN_SEC: i64 = 60;
+pub const CONFIRM_POLLS: u8 = 2;
+
+/// Два подряд одинаковых ответа включают или выключают тревогу.
+/// Один чужой опрос или смена источника состояние не переворачивает.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirm {
+    pub region: String,
+    pub on: bool,
+    pub yes: u8,
+    pub no: u8,
+}
+
+impl Default for Confirm {
+    fn default() -> Self {
+        Self { region: String::new(), on: false, yes: 0, no: 0 }
+    }
+}
+
+pub fn confirm_poll(c: &mut Confirm, region: &str, raw: bool) -> bool {
+    if c.region != region {
+        *c = Confirm { region: region.to_string(), on: false, yes: 0, no: 0 };
+    }
+    if raw {
+        c.no = 0;
+        c.yes = c.yes.saturating_add(1);
+        if c.yes >= CONFIRM_POLLS {
+            c.on = true;
+        }
+    } else {
+        c.yes = 0;
+        c.no = c.no.saturating_add(1);
+        if c.no >= CONFIRM_POLLS {
+            c.on = false;
+        }
+    }
+    c.on
+}
+
 /// observe обновляет журнал. В первый замер дня начало берётся из подсказки
 /// (момент changed, если он сегодня, иначе полночь — тревога тянется со вчера).
 /// Пока программа уже следит, смена тишина→тревога пишется как «сейчас».
+/// Закрытый отрезок короче MIN_SPAN_SEC выбрасывается и в журнал не попадает.
 pub fn observe(h: &mut Hist, today: &str, region: &str, active: bool, now: i64, hint: i64) {
     let fresh = h.date != today || h.region != region;
     if fresh {
@@ -40,6 +81,9 @@ pub fn observe(h: &mut Hist, today: &str, region: &str, active: bool, now: i64, 
     } else if !active && open {
         if let Some(s) = h.items.last_mut() {
             s.end = now.max(s.start);
+            if s.end - s.start < MIN_SPAN_SEC {
+                h.items.pop();
+            }
         }
     }
 }
@@ -201,5 +245,52 @@ mod tests {
         observe(&mut again, "2026-12-13", "kharkiv", true, mid + 200, mid + 10);
         assert_eq!(again.items.len(), 1);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_polls_to_start_and_end_and_short_spans_drop() {
+        let mut c = Confirm::default();
+        assert!(!confirm_poll(&mut c, "kharkiv", true));
+        assert!(confirm_poll(&mut c, "kharkiv", true));
+        assert!(confirm_poll(&mut c, "kharkiv", false), "один тихий опрос не гасит");
+        assert!(!confirm_poll(&mut c, "kharkiv", false));
+        assert!(!confirm_poll(&mut c, "uzh", true), "смена города начинает сначала");
+
+        let mut flap = Confirm::default();
+        for raw in [true, false, true, false, true] {
+            assert!(!confirm_poll(&mut flap, "kharkiv", raw));
+        }
+
+        let t0 = 1_700_000_000;
+        let mut h = Hist::default();
+        let mut c = Confirm::default();
+        let step = |h: &mut Hist, c: &mut Confirm, raw, at| {
+            let on = confirm_poll(c, "kharkiv", raw);
+            observe(h, "2026-12-13", "kharkiv", on, at, 0);
+            on
+        };
+        assert!(!step(&mut h, &mut c, true, t0));
+        assert!(h.items.is_empty());
+        assert!(step(&mut h, &mut c, true, t0 + 10));
+        assert_eq!(h.items.len(), 1);
+        assert_eq!(h.items[0].start, t0 + 10);
+        assert_eq!(h.items[0].end, 0);
+        assert!(step(&mut h, &mut c, false, t0 + 20), "один тихий опрос не рвёт тревогу");
+        assert_eq!(h.items.len(), 1);
+        assert_eq!(h.items[0].end, 0);
+        assert!(!step(&mut h, &mut c, false, t0 + 25));
+        assert!(h.items.is_empty(), "короче минуты — записи нет");
+
+        let mut h = Hist::default();
+        let mut c = Confirm::default();
+        step(&mut h, &mut c, true, t0);
+        step(&mut h, &mut c, true, t0 + 30);
+        step(&mut h, &mut c, true, t0 + 90);
+        step(&mut h, &mut c, false, t0 + 120);
+        step(&mut h, &mut c, false, t0 + 150);
+        assert_eq!(h.items.len(), 1);
+        assert_eq!(h.items[0].start, t0 + 30);
+        assert_eq!(h.items[0].end, t0 + 150);
+        assert!(h.items[0].end - h.items[0].start >= MIN_SPAN_SEC);
     }
 }

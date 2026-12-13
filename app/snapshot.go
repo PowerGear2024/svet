@@ -20,7 +20,7 @@ var snapNow time.Time // подменённое «сейчас» для сним
 // renderPNG рисует экран тем же путём, что и окно, и кладёт его на тёмный «рабочий стол».
 func renderPNG(w, h int, draw func(canvas), radius float64, noise bool, path string) error {
 	s := getSurf(0, w, h)
-	paintSurf(s, draw, float64(S(radius)), noise)
+	paintSurf(s, draw, float64(S(radius)), noise, 0)
 	const m = 24
 	img := image.NewRGBA(image.Rect(0, 0, w+2*m, h+2*m))
 	for i := 0; i < len(img.Pix); i += 4 {
@@ -85,7 +85,7 @@ func runSnapshot(dir string, args []string) {
 				s := getSurf(9, w, h)
 				t0 := time.Now()
 				for i := 0; i < 60; i++ {
-					paintSurf(s, draw, r, true)
+					paintSurf(s, draw, r, true, 0)
 				}
 				delete(surfs, 9)
 				return time.Since(t0) / 60

@@ -32,12 +32,16 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-pub const FILE_VER: &str = "1.2.0";
+pub const FILE_VER: &str = "1.2.1";
 pub const API: u32 = 1;
 /// Пустой по умолчанию. Можно вписать ключ alerts.in.ua при сборке.
 const BUILTIN_TOKEN: &str = "";
 
 const UBILLING: &str = "https://ubilling.net.ua/aerialalerts/";
+/// Та же точность, что у UkraineAlarm: район, громада и город, не сводка по области.
+const UBILLING_AIU: &str = "https://ubilling.net.ua/aerialalerts/?source=aiu&raw";
+/// После HTTP 429 UkraineAlarm молчит хотя бы минуту; ubilling в это время живёт своим циклом.
+const UA_BACKOFF_MIN_MS: u64 = 60_000;
 const ALERTS_IN_UA: &str = "https://api.alerts.in.ua/v1/iot/active_air_raid_alerts_by_oblast.json";
 const UKRAINE_ALARM: &str = "https://api.ukrainealarm.com/api/v3/alerts";
 
@@ -75,7 +79,7 @@ pub fn next_poll_ms(configured_ms: u64, ua_active: bool, saw_429: bool, prev_ms:
         return base;
     }
     let cur = prev_ms.max(base);
-    cur.saturating_mul(2).min(BACKOFF_CAP_MS.max(base))
+    cur.saturating_mul(2).max(UA_BACKOFF_MIN_MS).min(BACKOFF_CAP_MS.max(base))
 }
 
 /// Когда снова можно звать UkraineAlarm. Обычный цикл (ubilling) от этого не растягивается.
@@ -95,6 +99,7 @@ pub fn pick_feed(
     ua_token: &str,
     aiu: Option<&str>,
     ua: Option<&str>,
+    aiu_raw: Option<&str>,
     ubi: Option<&str>,
 ) -> Result<(Vec<Oblast>, &'static str), String> {
     if !user_token.trim().is_empty() {
@@ -110,10 +115,58 @@ pub fn pick_feed(
             }
         }
     }
+    // Городская точность. Короткая областная сводка — только если raw тоже сломался.
+    if let Some(body) = aiu_raw {
+        if let Ok(feed) = parse::parse_aiu_raw(body) {
+            return Ok((feed, "ubilling-aiu"));
+        }
+    }
     match ubi {
-        Some(body) => parse::parse_feed(body).map(|f| (f, "ubilling")).map_err(|_| "ubilling".into()),
+        Some(body) => parse::parse_feed(body).map(|f| (f, "ubilling-oblast")).map_err(|_| "ubilling".into()),
         None => Err("network".into()),
     }
+}
+
+/// Строка отладки одного опроса. Печатается только при SVETALERT_DEBUG=1.
+pub fn format_poll_debug(source: &str, http_status: i32, active_ids: &[String]) -> String {
+    format!("svetalert poll source={source} http={http_status} active={}", active_ids.join(","))
+}
+
+pub fn debug_enabled() -> bool {
+    match std::env::var("SVETALERT_DEBUG") {
+        Ok(v) => {
+            let v = v.trim();
+            v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+        }
+        Err(_) => false,
+    }
+}
+
+fn emit_poll_debug(source: &str, http_status: i32, active_ids: &[String]) {
+    if debug_enabled() {
+        eprintln!("{}", format_poll_debug(source, http_status, active_ids));
+    }
+}
+
+fn http_status_code(err: &str) -> i32 {
+    if let Some(rest) = err.strip_prefix("http ") {
+        return rest.trim().parse().unwrap_or(0);
+    }
+    if is_rate_limit(err) { 429 } else { 0 }
+}
+
+fn active_ids(feed: &[Oblast], city: &str) -> Vec<String> {
+    let Some(region) = region::region_of(city) else { return Vec::new() };
+    let mut ids = Vec::new();
+    for o in feed {
+        if !o.active {
+            continue;
+        }
+        if region.names.iter().any(|n| region::norm(n) == region::norm(&o.name)) {
+            ids.extend(o.uids.iter().cloned());
+        }
+    }
+    ids
 }
 
 struct Live {
@@ -122,6 +175,7 @@ struct Live {
     dir: String,
     snap: String,
     hist: Hist,
+    confirm: history::Confirm,
     midnight: i64,
     today: String,
 }
@@ -135,6 +189,7 @@ fn live() -> &'static Mutex<Live> {
             dir: String::new(),
             snap: empty_snap("uzh"),
             hist: Hist::default(),
+            confirm: history::Confirm::default(),
             midnight: 0,
             today: String::new(),
         })
@@ -205,19 +260,48 @@ fn apply_feed(feed: Option<&[Oblast]>, source: &str, err: &str, stale: bool, now
     let mut g = lock_live();
     let today = if g.today.is_empty() { history_today(now, g.midnight) } else { g.today.clone() };
     let region = g.region.clone();
-    let hint = match feed.and_then(|f| parse::hit_region(f, &region)) {
-        Some(h) => history::hint_from_stamp(&h.changed, &today, g.midnight, h.active),
-        None => 0,
+    let raw = feed.and_then(|f| parse::hit_region(f, &region)).map(|h| h.active).unwrap_or(false);
+    let shown = if feed.is_some() {
+        history::confirm_poll(&mut g.confirm, &region, raw)
+    } else {
+        raw
     };
-    let active = feed.and_then(|f| parse::hit_region(f, &region)).map(|h| h.active).unwrap_or(false);
+    let shown_feed = feed.map(|f| project_confirmed(f, &region, shown));
+    let hint = if shown {
+        shown_feed.as_ref().and_then(|f| parse::hit_region(f, &region)).map(|h| history::hint_from_stamp(&h.changed, &today, g.midnight, true)).unwrap_or(0)
+    } else {
+        0
+    };
     if feed.is_some() {
-        history::observe(&mut g.hist, &today, &region, active, now, hint);
+        history::observe(&mut g.hist, &today, &region, shown, now, hint);
         let path = std::path::PathBuf::from(&g.dir).join("alert_history.json");
         if !g.dir.is_empty() {
             history::save(&path, &g.hist);
         }
     }
-    g.snap = render_snap(&region, feed, &g.hist, now, g.midnight, source, err, stale);
+    let snap_feed = shown_feed.as_deref();
+    g.snap = render_snap(&region, snap_feed, &g.hist, now, g.midnight, source, err, stale);
+}
+
+/// Виджет показывает подтверждённое состояние, а не одиночный опрос.
+fn project_confirmed(feed: &[Oblast], region: &str, shown: bool) -> Vec<Oblast> {
+    let mut out = feed.to_vec();
+    let Some(reg) = region::region_of(region) else { return out };
+    let mut seen = false;
+    for o in &mut out {
+        if reg.names.iter().any(|n| region::norm(n) == region::norm(&o.name)) {
+            seen = true;
+            o.active = shown;
+            if !shown {
+                o.changed.clear();
+                o.uids.clear();
+            }
+        }
+    }
+    if shown && !seen {
+        out.push(Oblast { name: reg.names[0].to_string(), active: true, changed: String::new(), uids: Vec::new() });
+    }
+    out
 }
 
 fn history_today(_now: i64, midnight: i64) -> String {
@@ -351,36 +435,68 @@ fn fetch_both(user_token: &str, ua_allowed: bool) -> Fetched {
     let ua_live = ua_token.trim();
     let ua_active = user_token.is_empty() && !ua_live.is_empty();
     let ua_tried = ua_active && ua_allowed;
+    let city = lock_live().region.clone();
     let mut ua_429 = false;
     let aiu = if user_token.is_empty() {
         None
     } else {
         match http_get(ALERTS_IN_UA, user_token, true) {
             Ok(body) => Some(body),
-            Err(_) => None,
+            Err(e) => {
+                emit_poll_debug("alerts.in.ua", http_status_code(&e), &[]);
+                None
+            }
         }
     };
     let ua = if !ua_tried {
         None
     } else {
         match http_get(UKRAINE_ALARM, ua_live, false) {
-            Ok(body) => Some(body),
+            Ok(body) => {
+                if parse::parse_ukrainealarm(&body).is_err() {
+                    emit_poll_debug("ukrainealarm", 200, &["error".into()]);
+                }
+                Some(body)
+            }
             Err(e) => {
                 ua_429 = is_rate_limit(&e);
+                emit_poll_debug("ukrainealarm", if ua_429 { 429 } else { http_status_code(&e) }, &[]);
                 None
             }
         }
     };
-    if let Ok(hit) = pick_feed(user_token, ua_live, aiu.as_deref(), ua.as_deref(), None) {
+    if let Ok(hit) = pick_feed(user_token, ua_live, aiu.as_deref(), ua.as_deref(), None, None) {
+        emit_poll_debug(hit.1, 200, &active_ids(&hit.0, &city));
         return Fetched { result: Ok(hit), ua_active, ua_tried, ua_429 };
     }
-    let ubi = http_get(UBILLING, "", false).ok();
-    Fetched {
-        result: pick_feed(user_token, ua_live, aiu.as_deref(), ua.as_deref(), ubi.as_deref()),
-        ua_active,
-        ua_tried,
-        ua_429,
+    let aiu_raw = match http_get(UBILLING_AIU, "", false) {
+        Ok(body) => {
+            if parse::parse_aiu_raw(&body).is_err() {
+                emit_poll_debug("ubilling-aiu", 200, &["error".into()]);
+            }
+            Some(body)
+        }
+        Err(e) => {
+            emit_poll_debug("ubilling-aiu", http_status_code(&e), &[]);
+            None
+        }
+    };
+    if let Ok(hit) = pick_feed(user_token, ua_live, aiu.as_deref(), ua.as_deref(), aiu_raw.as_deref(), None) {
+        emit_poll_debug(hit.1, 200, &active_ids(&hit.0, &city));
+        return Fetched { result: Ok(hit), ua_active, ua_tried, ua_429 };
     }
+    let ubi = match http_get(UBILLING, "", false) {
+        Ok(body) => Some(body),
+        Err(e) => {
+            emit_poll_debug("ubilling-oblast", http_status_code(&e), &[]);
+            None
+        }
+    };
+    let result = pick_feed(user_token, ua_live, aiu.as_deref(), ua.as_deref(), aiu_raw.as_deref(), ubi.as_deref());
+    if let Ok((ref feed, source)) = result {
+        emit_poll_debug(source, 200, &active_ids(feed, &city));
+    }
+    Fetched { result, ua_active, ua_tried, ua_429 }
 }
 
 #[cfg(windows)]
@@ -513,38 +629,71 @@ mod tests {
     #[test]
     fn feed_falls_back_when_token_source_breaks() {
         let ubi = r#"{"states":{"Закарпатська область":{"alertnow":true,"changed":"2026-12-13 08:00:00"}}}"#;
-        let (feed, src) = pick_feed("token", "ua", Some("not-json"), None, Some(ubi)).unwrap();
-        assert_eq!(src, "ubilling");
+        let (feed, src) = pick_feed("token", "ua", Some("not-json"), None, None, Some(ubi)).unwrap();
+        assert_eq!(src, "ubilling-oblast");
         assert!(parse::hit_region(&feed, "uzh").unwrap().active);
         let aiu = r#"{"states":{"Львівська область":"active"}}"#;
-        let (feed, src) = pick_feed("token", "ua", Some(aiu), Some(ubi), Some(ubi)).unwrap();
+        let (feed, src) = pick_feed("token", "ua", Some(aiu), Some(ubi), None, Some(ubi)).unwrap();
         assert_eq!(src, "alerts.in.ua");
         assert!(parse::hit_region(&feed, "lviv").unwrap().active);
-        assert!(pick_feed("", "", None, None, None).is_err());
+        assert!(pick_feed("", "", None, None, None, None).is_err());
     }
 
     #[test]
     fn ukrainealarm_falls_back_to_ubilling() {
         let ua = r#"[{"regionId":"11","regionType":"State","regionName":"Закарпатська область","regionEngName":"Zakarpatska oblast","lastUpdate":"2026-12-13T08:00:00Z","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T07:00:00Z"}]}]"#;
         let ubi = r#"{"states":{"Закарпатська область":{"alertnow":false,"changed":"2026-12-13 08:00:00"}}}"#;
-        let (feed, src) = pick_feed("", "compiled-ua", None, Some(ua), Some(ubi)).unwrap();
+        let (feed, src) = pick_feed("", "compiled-ua", None, Some(ua), None, Some(ubi)).unwrap();
         assert_eq!(src, "ukrainealarm");
         assert!(parse::hit_region(&feed, "uzh").unwrap().active);
         assert!(!parse::hit_region(&feed, "kharkiv").unwrap().active);
 
-        let (feed, src) = pick_feed("", "compiled-ua", None, None, Some(ubi)).unwrap();
-        assert_eq!(src, "ubilling");
+        let (feed, src) = pick_feed("", "compiled-ua", None, None, None, Some(ubi)).unwrap();
+        assert_eq!(src, "ubilling-oblast");
         assert!(!parse::hit_region(&feed, "uzh").unwrap().active);
 
-        let (feed, src) = pick_feed("", "compiled-ua", None, Some("not-json"), Some(ubi)).unwrap();
-        assert_eq!(src, "ubilling");
+        let (feed, src) = pick_feed("", "compiled-ua", None, Some("not-json"), None, Some(ubi)).unwrap();
+        assert_eq!(src, "ubilling-oblast");
         assert!(parse::hit_region(&feed, "uzh").is_some());
 
         let aiu = r#"{"states":{"Львівська область":"active"}}"#;
-        let (_, src) = pick_feed("user-token", "compiled-ua", Some(aiu), Some(ua), Some(ubi)).unwrap();
+        let (_, src) = pick_feed("user-token", "compiled-ua", Some(aiu), Some(ua), None, Some(ubi)).unwrap();
         assert_eq!(src, "alerts.in.ua");
-        assert!(pick_feed("", "compiled-ua", None, None, None).is_err());
-        assert!(pick_feed("", "compiled-ua", None, Some("{"), None).is_err());
+        assert!(pick_feed("", "compiled-ua", None, None, None, None).is_err());
+        assert!(pick_feed("", "compiled-ua", None, Some("{"), None, None).is_err());
+    }
+
+    #[test]
+    fn rate_limit_text_falls_through_to_city_raw_not_oblast_aggregate() {
+        let limited = "The number of requests in 1 minute has been exceeded. Please try again later.";
+        let raw = r#"{"raw":{"alerts":[
+            {"location_uid":"128","location_type":"raion","alert_type":"air_raid","started_at":"2026-12-13T17:30:00Z","finished_at":null,"location_title":"Лозівський район"},
+            {"location_uid":"1293","location_type":"hromada","alert_type":"artillery_shelling","started_at":"2024-01-01T00:00:00Z","finished_at":null}
+        ]}}"#;
+        let short = r#"{"states":{"Харківська область":{"alertnow":true,"changed":"2026-12-13 20:42:00"}}}"#;
+        let (feed, src) = pick_feed("", "compiled-ua", None, Some(limited), Some(raw), Some(short)).unwrap();
+        assert_eq!(src, "ubilling-aiu");
+        assert!(!parse::hit_region(&feed, "kharkiv").unwrap().active, "Лозова и артиллерия — не Харьков");
+
+        let city = r#"{"alerts":[{"location_uid":"124","location_type":"raion","alert_type":"air_raid","started_at":"2026-12-13T18:40:57Z","finished_at":null}]}"#;
+        let (feed, src) = pick_feed("", "compiled-ua", None, Some(""), Some(city), Some(short)).unwrap();
+        assert_eq!(src, "ubilling-aiu");
+        assert!(parse::hit_region(&feed, "kharkiv").unwrap().active);
+
+        let (feed, src) = pick_feed("", "compiled-ua", None, Some(limited), Some("[]"), Some(short)).unwrap();
+        assert_eq!(src, "ubilling-oblast");
+        assert!(parse::hit_region(&feed, "kharkiv").unwrap().active);
+        assert!(parse::hit_region(&feed, "kharkiv").unwrap().changed.is_empty());
+
+        let line = format_poll_debug("ukrainealarm", 429, &[]);
+        assert_eq!(line, "svetalert poll source=ukrainealarm http=429 active=");
+        let ids = vec!["124".into(), "1293".into()];
+        let line = format_poll_debug("ubilling-aiu", 200, &ids);
+        assert!(line.contains("source=ubilling-aiu"));
+        assert!(line.contains("http=200"));
+        assert!(line.contains("active=124,1293"));
+        assert!(next_poll_ms(30_000, true, true, 0) >= UA_BACKOFF_MIN_MS);
+        assert!(next_poll_ms(POLL_MS, true, false, 0) >= 30_000);
     }
 
     #[test]
@@ -623,7 +772,7 @@ mod tests {
         assert!(snap.contains("\"source\":\"ubilling\""));
         assert!(snap.contains("Закарпатська область"));
         assert!(snap.contains(&format!("\"version\":\"{FILE_VER}\"")));
-        assert_eq!(FILE_VER, "1.2.0");
+        assert_eq!(FILE_VER, "1.2.1");
         assert!(!snap.contains("\"error\":\"x\""));
     }
 

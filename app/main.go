@@ -756,6 +756,13 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 	case hwnd == popHwnd || hwnd == alertHwnd || hwnd == miniHwnd:
 		switch msg {
+		case 0x0084: // WM_NCHITTEST — пустая полоса над плашкой не перехватывает клики
+			if hwnd == miniHwnd && miniL != nil {
+				sy := int(int16(lp >> 16))
+				if top := miniL.inkTop(); top > 0 && sy < miniL.y+top {
+					return ^uintptr(0) // HTTRANSPARENT
+				}
+			}
 		case WM_ERASEBKGND:
 			return 1
 		case WM_PAINT:

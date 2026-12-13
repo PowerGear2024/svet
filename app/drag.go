@@ -126,7 +126,11 @@ func dragStep(now time.Time) bool {
 		dragX, dragY, gliding = dragTX, dragTY, false
 		mu.Lock()
 		if dragL == miniL {
-			cfg.MiniX, cfg.MiniY, cfg.MiniPos = int(dragX), int(dragY), true
+			pillY := int(dragY) + dragL.h - S(miniH)
+			if pillY < int(dragY) {
+				pillY = int(dragY)
+			}
+			cfg.MiniX, cfg.MiniY, cfg.MiniPos = int(dragX), pillY, true
 		} else {
 			cfg.PinX, cfg.PinY, cfg.PinPos = int(dragX), int(dragY), true
 		}
@@ -151,20 +155,25 @@ func dragLift() float64 {
 
 // drawLift — подсветка края приподнятого окна w (радиус скругления r).
 func drawLift(c canvas, w *lwin, W, H, r float64) {
+	drawLiftBox(c, w, 0, 0, W, H, r)
+}
+
+// drawLiftBox — то же, но прямоугольник плашки может стоять ниже верха окна.
+func drawLiftBox(c canvas, w *lwin, x, y, W, H, r float64) {
 	l := dragLift()
 	if w != dragL {
 		return
 	}
 	if p := dragPushV; p > 0 { // упёрлись в край экрана — красные края
-		c.borderA(0.5, 0.5, W-1, H-1, r, cRed, uint8(240*p), 1.8)
-		c.borderA(2, 2, W-4, H-4, r-2, cRed, uint8(90*p), 3.5)
+		c.borderA(x+0.5, y+0.5, W-1, H-1, r, cRed, uint8(240*p), 1.8)
+		c.borderA(x+2, y+2, W-4, H-4, r-2, cRed, uint8(90*p), 3.5)
 		l *= 1 - p
 	}
 	if l <= 0 {
 		return
 	}
-	c.borderA(0.5, 0.5, W-1, H-1, r, cAccent, uint8(220*l), 1.6)
-	c.borderA(2, 2, W-4, H-4, r-2, cAccent, uint8(70*l), 3)
+	c.borderA(x+0.5, y+0.5, W-1, H-1, r, cAccent, uint8(220*l), 1.6)
+	c.borderA(x+2, y+2, W-4, H-4, r-2, cAccent, uint8(70*l), 3)
 }
 
 func abs32(v int32) int32 {

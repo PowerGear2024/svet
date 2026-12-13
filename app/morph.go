@@ -160,9 +160,9 @@ func composeMorph(l, m *lwin, p float64) (int, int, *surf) {
 
 	// обе картинки в полный размер: окошко и виджет
 	ps := getSurf(l.hwnd, l.w, l.h)
-	paintSurf(ps, l.draw, float64(S(l.radius())), l.noise())
+	paintSurf(ps, l.draw, float64(S(l.radius())), l.noise(), l.inkTop())
 	ms := getSurf(m.hwnd, m.w, m.h)
-	paintSurf(ms, m.draw, float64(S(m.radius())), m.noise())
+	paintSurf(ms, m.draw, float64(S(m.radius())), m.noise(), m.inkTop())
 	fs := getSurf(morphKey, w, h)
 
 	// Картинки прижаты к общему краю виджета и окошка, а не к левому верхнему углу кадра:

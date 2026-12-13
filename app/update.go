@@ -390,9 +390,9 @@ func selfTest() int {
 	placesInit()
 	setLang("uk")
 	cs := getSurf(201, S(popupW), S(400))
-	paintSurf(cs, drawPopup, float64(S(24)), true)
+	paintSurf(cs, drawPopup, float64(S(24)), true, 0)
 	ms := getSurf(202, S(miniW), S(miniH))
-	paintSurf(ms, drawMini, float64(S(18)), true)
+	paintSurf(ms, drawMini, float64(S(18)), true, 0)
 	usageStart() // библиотека статистики загружается, проходит проверку и запускается
 	ok := usageOK
 	usageStop()
