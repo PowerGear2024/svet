@@ -5,7 +5,12 @@
 # Запуск вручную: вкладка Actions → «publish-prebuilt» → Run workflow.
 name: publish-prebuilt
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релиза (пусто — vВЕРСИЯ из кода). Для отдельного обновления DLL, напр. v2.7.1"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -21,7 +26,8 @@ jobs:
         run: |
           set -e
           ver=$(grep -oP 'appVer\s*=\s*"\K[^"]+' app/ui.go)
-          tag="v$ver"
+          tag="${{ github.event.inputs.tag }}"
+          if [ -z "$tag" ]; then tag="v$ver"; fi
           echo "версия $ver, тег $tag"
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "Свет $ver" --notes "Свет $ver"

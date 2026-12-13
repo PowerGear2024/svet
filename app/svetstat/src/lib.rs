@@ -246,6 +246,11 @@ fn save(st: &mut State) {
 const NICE: &[(&str, &str)] = &[
     ("whatsapp.root.exe", "WhatsApp"), ("whatsapp.exe", "WhatsApp"), ("telegram.exe", "Telegram"), ("ms-teams.exe", "Microsoft Teams"),
     ("messenger.exe", "Messenger"), ("spotify.exe", "Spotify"), ("discord.exe", "Discord"),
+    ("slack.exe", "Slack"), ("zoom.exe", "Zoom"), ("signal.exe", "Signal"), ("viber.exe", "Viber"), ("skype.exe", "Skype"),
+    ("code.exe", "VS Code"), ("devenv.exe", "Visual Studio"), ("obsidian.exe", "Obsidian"), ("notion.exe", "Notion"),
+    ("figma.exe", "Figma"), ("photoshop.exe", "Photoshop"), ("illustrator.exe", "Illustrator"), ("blender.exe", "Blender"),
+    ("winword.exe", "Word"), ("excel.exe", "Excel"), ("powerpnt.exe", "PowerPoint"), ("outlook.exe", "Outlook"), ("onenote.exe", "OneNote"),
+    ("acrord32.exe", "Acrobat Reader"), ("acrobat.exe", "Acrobat"), ("notepad++.exe", "Notepad++"), ("steam.exe", "Steam"),
 ];
 
 fn describe(path: &str) -> String {
@@ -331,6 +336,13 @@ const SITES: &[(&str, &str, char)] = &[
     ("rozetka", "Rozetka", 'o'), ("olx", "OLX", 'o'), ("prom.ua", "Prom", 'o'), ("aliexpress", "AliExpress", 'o'),
     ("приватбанк", "Приват24", 'o'), ("privat24", "Приват24", 'o'), ("monobank", "monobank", 'o'),
     ("google maps", "Google Maps", 'o'), ("google карти", "Google Maps", 'o'),
+    ("linkedin", "LinkedIn", 'w'), ("trello", "Trello", 'w'), ("jira", "Jira", 'w'), ("figma", "Figma", 'w'),
+    ("deepseek", "DeepSeek", 'w'), ("perplexity", "Perplexity", 'w'), ("google drive", "Google Drive", 'w'), ("google диск", "Google Drive", 'w'),
+    ("coursera", "Coursera", 'w'), ("udemy", "Udemy", 'w'), ("prometheus", "Prometheus", 'w'),
+    ("pinterest", "Pinterest", 'c'), ("twitter", "X", 'c'), ("snapchat", "Snapchat", 'c'),
+    ("amazon", "Amazon", 'o'), ("ebay", "eBay", 'o'), ("epicentr", "Епіцентр", 'o'), ("нова пошта", "Нова пошта", 'o'), ("nova poshta", "Нова пошта", 'o'),
+    ("дія", "Дія", 'o'), ("diia", "Дія", 'o'), ("google translate", "Google Перекладач", 'o'), ("google перекладач", "Google Перекладач", 'o'),
+    ("booking", "Booking", 'o'), ("duolingo", "Duolingo", 'o'),
 ];
 
 fn fullscreen(h: HWND) -> bool {
