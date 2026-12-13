@@ -133,20 +133,51 @@ func ensureDLL(p string) bool {
 	return dllVerifyFile(p)
 }
 
-// lockDLL открывает файл так, что другие могут только читать, и сверяет SHA-256.
+// lockDLL открывает файл так, что другие могут только читать, и сверяет SHA-256
+// по этому же дескриптору. os.NewFile здесь нельзя: его финализатор закрыл бы
+// дескриптор ещё раз (или раньше, чем мы его отпустим) — файл переставал быть
+// залочен, а повторное закрытие могло задеть чужой хендл.
 func lockDLL(p string) (syscall.Handle, bool) {
-	name, _ := syscall.UTF16PtrFromString(p)
+	name, err := syscall.UTF16PtrFromString(p)
+	if err != nil {
+		return 0, false
+	}
 	h, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, syscall.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		return 0, false
 	}
-	f := os.NewFile(uintptr(h), p)
 	sum := sha256.New()
-	if _, err := io.Copy(sum, f); err != nil || !dllTrusted(sum.Sum(nil)) {
+	buf := make([]byte, 64<<10)
+	for {
+		var n uint32
+		e := syscall.ReadFile(h, buf, &n, nil)
+		if n > 0 {
+			sum.Write(buf[:n])
+		}
+		if n == 0 || e != nil {
+			break
+		}
+	}
+	if !dllTrusted(sum.Sum(nil)) {
 		syscall.CloseHandle(h)
 		return 0, false
 	}
 	return h, true // дескриптор держим открытым (его закроет usageStop)
+}
+
+// usageFail отпускает загруженную библиотеку и замок на файл.
+func usageFail(msg string, mod uintptr) {
+	usageErr = msg
+	usageOK = false
+	if mod != 0 {
+		pFreeLibrary.Call(mod)
+	}
+	usageMod = 0
+	usageFns = [4]uintptr{}
+	if usageLock != 0 {
+		syscall.CloseHandle(usageLock)
+		usageLock = 0
+	}
 }
 
 // usageStart скачивает/проверяет библиотеку, загружает её и запускает счёт.
@@ -167,34 +198,46 @@ func usageStart() {
 		}
 		usageLock = h
 		const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x100, 0x800
-		name, _ := syscall.UTF16PtrFromString(p)
+		name, err := syscall.UTF16PtrFromString(p)
+		if err != nil {
+			usageFail("путь к библиотеке", 0)
+			return
+		}
 		m, _, err := pLoadLibraryEx.Call(uintptr(unsafe.Pointer(name)), 0, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32)
 		if m == 0 {
-			usageErr = err.Error()
+			usageFail(err.Error(), 0)
 			return
 		}
 		var buf [1024]uint16 // загрузилось именно то, что проверили
 		n, _, _ := pGetModuleFileName.Call(m, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 		if !strings.EqualFold(filepath.Clean(syscall.UTF16ToString(buf[:n])), filepath.Clean(p)) {
-			usageErr = "загружена другая библиотека"
+			usageFail("загружена другая библиотека", m)
 			return
 		}
 		for i, fn := range []string{"svet_usage_start", "svet_usage_flush", "svet_usage_stop", "svet_usage_version"} {
 			a, err := syscall.GetProcAddress(syscall.Handle(m), fn)
 			if err != nil {
-				usageErr = "нет функции " + fn
+				usageFail("нет функции "+fn, m)
 				return
 			}
 			usageFns[i] = a
 		}
 		if v, _, _ := syscall.SyscallN(usageFns[3]); v != usageAPI {
-			usageErr = "неподходящая версия библиотеки"
+			usageFail("неподходящая версия библиотеки", m)
 			return
 		}
 		usageMod = m
 	}
-	dir, _ := syscall.UTF16PtrFromString(cfgDir)
-	syscall.SyscallN(usageFns[0], uintptr(unsafe.Pointer(dir))) // 0 — уже считает, тоже хорошо
+	dir, err := syscall.UTF16PtrFromString(cfgDir)
+	if err != nil {
+		usageErr = "папка данных"
+		return
+	}
+	if r, _, _ := syscall.SyscallN(usageFns[0], uintptr(unsafe.Pointer(dir))); r == 0 {
+		usageErr = "не удалось запустить подсчёт"
+		usageOK = false
+		return
+	}
 	usageOK, usageErr = true, ""
 }
 

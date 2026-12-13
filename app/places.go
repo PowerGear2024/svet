@@ -278,18 +278,6 @@ func mergeSched(city string, s *Sched) uintptr {
 	return flags
 }
 
-func cityLabel(c string) string {
-	switch cityID(c) {
-	case "kharkiv":
-		return tr("Харьков")
-	case "kyiv":
-		return tr("Киев")
-	case "krop":
-		return tr("Кропивницкий")
-	}
-	return tr("Ужгород")
-}
-
 // tomorrowText — текст о графике на завтра для всех адресов в городе (под mu).
 func tomorrowText(city string) string {
 	s := scheds[city]

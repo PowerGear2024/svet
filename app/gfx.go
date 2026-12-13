@@ -184,6 +184,7 @@ const (
 	icCheck    = ''
 	icCalendar = ''
 	icPower    = ''
+	icSearch   = '\uE721'
 )
 
 // ---------- градиенты, свечение, дуги ----------

@@ -78,6 +78,9 @@ func morphStep(now time.Time) bool {
 	case morph.dir < 0 && morph.p <= 0: // снова виджет
 		morph.on, morph.docked = false, false
 		popL.a, popL.vis = 0, false
+		if view == "alert" { // уведомление досмотрело свёртку — следующее открытие снова меню
+			view, alertBack, alertAsk = "main", "", false
+		}
 		call(pShowWindow, popL.hwnd, SW_HIDE)
 		miniL.layout()
 		miniL.shown, miniL.vis, miniL.a, miniL.from = true, true, 1, 1

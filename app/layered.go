@@ -38,19 +38,31 @@ var surfs = map[uintptr]*surf{}
 
 func getSurf(key uintptr, w, h int) *surf {
 	if s, ok := surfs[key]; ok {
-		if s.w == w && s.h == h {
+		if s.w == w && s.h == h && s.dc != 0 {
 			return s
 		}
-		call(pSelectObject, s.dc, s.old)
-		call(pDeleteObject, s.dib)
-		call(pDeleteDC, s.dc)
+		if s.dc != 0 {
+			call(pSelectObject, s.dc, s.old)
+			call(pDeleteObject, s.dib)
+			call(pDeleteDC, s.dc)
+		}
+		delete(surfs, key)
 	}
 	bmi := BITMAPINFOHEADER{Size: 40, Width: int32(w), Height: -int32(h), Planes: 1, BitCount: 32}
-	var bits uintptr
+	var bits *byte
 	dib := call(pCreateDIBSection, 0, uintptr(unsafe.Pointer(&bmi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
 	dc := call(pCreateCompatibleDC, 0)
+	if dib == 0 || dc == 0 || bits == nil { // не разыменовываем нулевой указатель, если GDI отказал
+		if dib != 0 {
+			call(pDeleteObject, dib)
+		}
+		if dc != 0 {
+			call(pDeleteDC, dc)
+		}
+		return &surf{w: w, h: h, pix: make([]byte, w*h*4)}
+	}
 	s := &surf{dc: dc, dib: dib, old: call(pSelectObject, dc, dib), w: w, h: h,
-		pix: unsafe.Slice((*byte)(unsafe.Pointer(bits)), w*h*4)}
+		pix: unsafe.Slice(bits, w*h*4)}
 	surfs[key] = s
 	return s
 }
@@ -278,6 +290,9 @@ func (l *lwin) step(now time.Time) bool {
 	if l.a == 0 && !l.shown {
 		call(pShowWindow, l.hwnd, SW_HIDE)
 		l.vis = false
+		if l == popL && view == "alert" {
+			view, alertBack, alertAsk = "main", "", false
+		}
 		return false
 	}
 	l.fade()

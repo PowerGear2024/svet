@@ -152,8 +152,8 @@ func checkPower(now time.Time) {
 	}
 	if prevAC == 0 && ac == 1 {
 		askFrom = time.Time{}
-		if alertAsk && alertL.shown {
-			alertL.hide()
+		if alertAsk && alertShown() {
+			dismissAlert()
 		}
 		if d, ok := endOutage(now); ok {
 			showAlert(cGreen, icCheck, tr("Свет появился"), tr("Света не было ")+durText(d)+tr(". Ноутбук снова питается от сети."), 2*time.Minute)
@@ -219,7 +219,7 @@ func checkCharge(now time.Time) {
 	mu.Lock()
 	on, q, s, ac, pct, lim := cfg.ChargeRemind, cfg.Queue, sched, acNow, pctNow, chargeLimit()
 	mu.Unlock()
-	if !on || ac != 0 || pct >= lim || q == "" || alertAsk && alertL.shown { // не перебиваем открытый вопрос
+	if !on || ac != 0 || pct >= lim || q == "" || alertAsk && alertShown() { // не перебиваем открытый вопрос
 		return
 	}
 	if st := statusAt(s, q, now); st.Off {
@@ -276,7 +276,9 @@ var alertAsk bool // в окне-уведомлении две кнопки: «�
 func showAsk(color col, glyph rune, title, body string) {
 	showAlert(color, glyph, title, body, 30*time.Minute)
 	alertAsk = true
-	alertL.render()
+	if popL != nil && popL.vis {
+		popL.render()
+	}
 }
 
 // askAnswer — ответ на вопрос о переходе на батарею.
@@ -290,7 +292,7 @@ func askAnswer(yes bool) {
 	}
 	askFrom = time.Time{}
 	alertAsk = false
-	alertL.hide()
+	dismissAlert()
 }
 
 // chargeLimit — порог заряда для напоминания (под mu).

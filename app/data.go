@@ -339,21 +339,25 @@ func combine(cmds map[string][]Interval, lastCmd int, fc map[string][]Interval, 
 }
 
 // fetchSched загружает график выбранного города.
+// Прямой источник облэнерго остаётся основным. energy-ua.info подхватывает
+// день, которого у прямого источника нет, и целиком заменяет его, если тот
+// не ответил. Города без своего API читаются только с energy-ua.info.
 func fetchSched(city string, now time.Time) (*Sched, error) {
-	var s *Sched
-	var err error
-	switch cityID(city) {
-	case "kharkiv":
-		s, err = fetchKharkiv(now)
-	case "kyiv":
-		s, err = fetchKyiv(now)
-	case "krop":
-		s, err = fetchKrop(now)
-	default:
-		s, err = fetchUzh(now)
+	id := cityID(city)
+	var primary *Sched
+	var perr error
+	if fn := directFetch[id]; fn != nil {
+		primary, perr = fn(now)
 	}
+	var fb *Sched
+	var ferr error
+	needFB := energyHost(id) != "" && (primary == nil || perr != nil || (sameQueues(id) && primary.Tomorrow == nil))
+	if needFB {
+		fb, ferr = energyFetch(id, now)
+	}
+	s, err := withFallback(id, primary, perr, fb, ferr)
 	if s != nil {
-		s.City = cityID(city)
+		s.City = id
 	}
 	return s, err
 }

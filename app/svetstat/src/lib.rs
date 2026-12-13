@@ -82,7 +82,6 @@ type WinEventProc = unsafe extern "system" fn(HANDLE, u32, HWND, i32, i32, u32, 
 extern "system" {
     fn GetForegroundWindow() -> HWND;
     fn GetWindowThreadProcessId(h: HWND, pid: *mut u32) -> u32;
-    fn GetWindowTextW(h: HWND, s: *mut u16, n: i32) -> i32;
     fn GetWindowRect(h: HWND, r: *mut RECT) -> BOOL;
     fn MonitorFromWindow(h: HWND, f: u32) -> HANDLE;
     fn GetMonitorInfoW(m: HANDLE, mi: *mut MONITORINFO) -> BOOL;
@@ -96,6 +95,7 @@ extern "system" {
     fn GetMessageW(m: *mut MSG, h: HWND, a: u32, b: u32) -> BOOL;
     fn DispatchMessageW(m: *const MSG) -> isize;
     fn PostThreadMessageW(tid: u32, msg: u32, w: usize, l: isize) -> BOOL;
+    fn SendMessageTimeoutW(h: HWND, msg: u32, w: usize, l: isize, flags: u32, timeout: u32, result: *mut usize) -> isize;
 }
 
 #[link(name = "kernel32")]
@@ -107,6 +107,10 @@ extern "system" {
     fn GetTickCount64() -> u64;
     fn GetLocalTime(t: *mut SYSTEMTIME);
     fn GetCurrentThreadId() -> u32;
+    fn CreateEventW(attr: *mut c_void, manual: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
+    fn SetEvent(h: HANDLE) -> BOOL;
+    fn ResetEvent(h: HANDLE) -> BOOL;
+    fn WaitForSingleObject(h: HANDLE, ms: u32) -> u32;
 }
 
 #[link(name = "version")]
@@ -120,6 +124,10 @@ const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const EVENT_SYSTEM_FOREGROUND: u32 = 3;
 const WM_TIMER: u32 = 0x0113;
 const WM_QUIT: u32 = 0x0012;
+const WM_GETTEXT: u32 = 0x000D;
+const WM_APP_FLUSH: u32 = 0x8000 + 7;
+const WM_APP_STOP: u32 = 0x8000 + 8;
+const SMTO_ABORTIFHUNG: u32 = 0x0002;
 const MAX_GAP_MS: u64 = 5000; // больше — компьютер спал или поток стоял: не засчитываем
 
 // ---------- данные ----------
@@ -164,6 +172,13 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static THREAD: AtomicU32 = AtomicU32::new(0); // id потока счёта (0 — не запущен)
 static GEN: AtomicU32 = AtomicU32::new(0); // поколение: поток от прошлого запуска уже ничего не пишет
+static STOP: AtomicU32 = AtomicU32::new(0); // 1 — поток должен выйти
+static JOIN: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
+static FLUSH_EV: std::sync::atomic::AtomicPtr<c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+fn state_lock() -> std::sync::MutexGuard<'static, Option<State>> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 thread_local! {
     static MY_GEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -370,11 +385,18 @@ fn idle_ms() -> u64 {
     }
 }
 
+/// Заголовок окна. SendMessageTimeout, а не GetWindowText: поток интерфейса может
+/// ждать этот же счёт (flush), и прямой SendMessage к его окну завис бы навсегда.
 fn title_of(h: HWND) -> String {
     unsafe {
         let mut buf = [0u16; 512];
-        let n = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
-        String::from_utf16_lossy(&buf[..n.max(0) as usize]).to_lowercase()
+        let mut copied = 0usize;
+        let ok = SendMessageTimeoutW(h, WM_GETTEXT, buf.len(), buf.as_mut_ptr() as isize, SMTO_ABORTIFHUNG, 50, &mut copied);
+        if ok == 0 {
+            return String::new();
+        }
+        let n = copied.min(buf.len().saturating_sub(1));
+        String::from_utf16_lossy(&buf[..n]).to_lowercase()
     }
 }
 
@@ -469,63 +491,93 @@ fn app_cat(fg: &Fg) -> char {
 }
 
 /// Закрыть отрезок времени до «сейчас» и посмотреть, что на экране теперь.
-fn tick(switched: bool) {
+/// Вызывать только с потока счёта: пока смотрим окна, замок отпущен, чтобы
+/// GetWindowText/EnumChildWindows не упёрлись в поток интерфейса, который сам
+/// ждёт этот замок.
+fn tick(_switched: bool) {
     let mine = MY_GEN.with(|g| g.get());
     if mine != 0 && mine != GEN.load(Ordering::SeqCst) {
         return; // поток от прошлого запуска доживает последние миллисекунды
     }
     let now = unsafe { GetTickCount64() };
-    let mut g = STATE.lock().unwrap();
-    let Some(st) = g.as_mut() else { return };
-    let gap = now.saturating_sub(st.last_tick);
-    st.last_tick = now;
     let t = local();
     let day = day_key(&t);
+    let hour = (t.hour as usize).min(23);
+    let minute = t.hour as i32 * 60 + t.minute as i32;
+
+    let (gap, fg, known_name, last_exe) = {
+        let mut g = state_lock();
+        let Some(st) = g.as_mut() else { return };
+        let gap = now.saturating_sub(st.last_tick);
+        st.last_tick = now;
+        if st.day != day {
+            save(st);
+            st.day = day.clone();
+            load_day(st);
+        }
+        let known = st.names.get(&st.fg.path).cloned();
+        (gap, st.fg.clone(), known, st.last_exe.clone())
+    };
+
+    let count = !fg.skip && !fg.exe.is_empty() && gap > 0 && gap <= MAX_GAP_MS;
+    let passive = fg.game || fg.player || fg.site.map(|s| s.1 == 'v').unwrap_or(false);
+    let limit = if passive { 30 * 60_000 } else { 3 * 60_000 };
+    let active = count && idle_ms() <= limit;
+    let mut fresh_name = known_name;
+    if active && fresh_name.is_none() && !fg.path.is_empty() {
+        fresh_name = Some(describe(&fg.path));
+    }
+    let nf = probe(&fg);
+    // имя новой программы — тоже вне замка: чтение версии файла не должно держать его
+    let act_name = if !nf.skip && !nf.exe.is_empty() && nf.exe != last_exe {
+        Some(describe(&nf.path))
+    } else {
+        None
+    };
+
+    let mut g = state_lock();
+    let Some(st) = g.as_mut() else { return };
     if st.day != day {
         save(st);
         st.day = day;
         load_day(st);
     }
-    let hour = (t.hour as usize).min(23);
-    let minute = t.hour as i32 * 60 + t.minute as i32;
+    if let Some(name) = fresh_name.clone() {
+        st.names.insert(fg.path.clone(), name);
+    }
 
     // отрезок с прошлого замера — тому, что было на экране
-    let fg = st.fg.clone();
-    if !fg.skip && !fg.exe.is_empty() && gap > 0 && gap <= MAX_GAP_MS {
-        let passive = fg.game || fg.player || fg.site.map(|s| s.1 == 'v').unwrap_or(false);
-        let limit = if passive { 30 * 60_000 } else { 3 * 60_000 };
-        if idle_ms() <= limit {
-            if !st.names.contains_key(&fg.path) {
-                let d = describe(&fg.path);
-                st.names.insert(fg.path.clone(), d);
-            }
-            let name = st.names[&fg.path].clone();
-            let kind = if fg.game { 'g' } else { 'a' };
-            let cat = app_cat(&fg);
-            let e = st.items.entry((kind, fg.exe.clone())).or_insert(Entry { kind, name: name.clone(), cat, ms: [0; 24], acts: 0 });
-            e.ms[hour] += gap;
-            e.cat = cat;
-            e.name = name; // имя и категория — по текущим правилам, даже для записей из старых версий
-            if let Some((sname, scat)) = fg.site {
-                let e = st.items.entry(('s', sname.to_string())).or_insert(Entry { kind: 's', name: sname.to_string(), cat: scat, ms: [0; 24], acts: 0 });
+    if active {
+        {
+            let name = fresh_name.or_else(|| st.names.get(&fg.path).cloned()).unwrap_or_default();
+            if !name.is_empty() {
+                let kind = if fg.game { 'g' } else { 'a' };
+                let cat = app_cat(&fg);
+                let e = st.items.entry((kind, fg.exe.clone())).or_insert(Entry { kind, name: name.clone(), cat, ms: [0; 24], acts: 0 });
                 e.ms[hour] += gap;
+                e.cat = cat;
+                e.name = name;
+                if let Some((sname, scat)) = fg.site {
+                    let e = st.items.entry(('s', sname.to_string())).or_insert(Entry { kind: 's', name: sname.to_string(), cat: scat, ms: [0; 24], acts: 0 });
+                    e.ms[hour] += gap;
+                }
+                if st.first < 0 {
+                    st.first = minute;
+                }
+                st.last = minute;
+                st.dirty = true;
             }
-            if st.first < 0 {
-                st.first = minute;
-            }
-            st.last = minute;
-            st.dirty = true;
         }
     }
 
     // что теперь на экране; переключение на другую программу — плюс одно открытие
-    let nf = probe(&st.fg);
-    if !nf.skip && !nf.exe.is_empty() && (switched || nf.exe != st.last_exe) && nf.exe != st.last_exe {
+    if !nf.skip && !nf.exe.is_empty() && nf.exe != last_exe {
         let kind = if nf.game { 'g' } else { 'a' };
         if let Some(e) = st.items.get_mut(&(kind, nf.exe.clone())) {
             e.acts += 1;
-        } else {
-            st.items.insert((kind, nf.exe.clone()), Entry { kind, name: describe(&nf.path), cat: app_cat(&nf), ms: [0; 24], acts: 1 });
+        } else if let Some(name) = act_name.clone() {
+            st.names.insert(nf.path.clone(), name.clone());
+            st.items.insert((kind, nf.exe.clone()), Entry { kind, name, cat: app_cat(&nf), ms: [0; 24], acts: 1 });
         }
         st.last_exe = nf.exe.clone();
         st.dirty = true;
@@ -536,6 +588,16 @@ fn tick(switched: bool) {
     if st.since_save >= 30_000 {
         st.since_save = 0;
         save(st);
+    }
+}
+
+fn save_state() -> i32 {
+    match state_lock().as_mut() {
+        Some(st) => {
+            save(st);
+            1
+        }
+        None => 0,
     }
 }
 
@@ -562,10 +624,17 @@ pub unsafe extern "C" fn svet_usage_start(dir: *const u16) -> i32 {
         fg: Fg::default(), last_tick: GetTickCount64(), last_exe: String::new(), since_save: 0,
     };
     load_day(&mut st);
-    *STATE.lock().unwrap() = Some(st);
+    *state_lock() = Some(st);
+    STOP.store(0, Ordering::SeqCst);
+    if FLUSH_EV.load(Ordering::SeqCst).is_null() {
+        let ev = CreateEventW(std::ptr::null_mut(), 0, 0, std::ptr::null());
+        FLUSH_EV.store(ev, Ordering::SeqCst);
+    }
+    let flush_ev = FLUSH_EV.load(Ordering::SeqCst) as usize; // *mut не Send — несём как число
     let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let (tx, rx) = std::sync::mpsc::channel();
-    thread::spawn(move || {
+    let handle = thread::spawn(move || {
+        let flush_ev = flush_ev as HANDLE;
         MY_GEN.with(|g| g.set(gen));
         let tid = GetCurrentThreadId();
         let hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, std::ptr::null_mut(), on_foreground, 0, 0, 0);
@@ -573,52 +642,103 @@ pub unsafe extern "C" fn svet_usage_start(dir: *const u16) -> i32 {
         let _ = tx.send(tid);
         tick(true);
         let mut m: MSG = std::mem::zeroed();
-        while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
-            if m.message == WM_TIMER {
-                tick(false);
-            } else {
-                DispatchMessageW(&m);
+        loop {
+            if STOP.load(Ordering::SeqCst) != 0 {
+                break;
             }
+            let r = GetMessageW(&mut m, std::ptr::null_mut(), 0, 0);
+            if r <= 0 {
+                break; // WM_QUIT или ошибка
+            }
+            if STOP.load(Ordering::SeqCst) != 0 {
+                break;
+            }
+            match m.message {
+                WM_TIMER => tick(false),
+                WM_APP_FLUSH => {
+                    tick(false);
+                    save_state();
+                    if !flush_ev.is_null() {
+                        SetEvent(flush_ev);
+                    }
+                }
+                WM_APP_STOP | WM_QUIT => break,
+                _ => {
+                    DispatchMessageW(&m);
+                }
+            }
+        }
+        tick(false); // досчитать отрезок до остановки
+        if let Some(mut st) = state_lock().take() {
+            save(&mut st);
         }
         KillTimer(std::ptr::null_mut(), timer);
         if !hook.is_null() {
             UnhookWinEvent(hook);
         }
+        if !flush_ev.is_null() {
+            SetEvent(flush_ev); // разбудить flush, если он ждал и поток уже уходит
+        }
     });
-    match rx.recv() {
+    *JOIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    match rx.recv_timeout(std::time::Duration::from_secs(3)) {
         Ok(tid) => {
             THREAD.store(tid, Ordering::SeqCst);
             1
         }
-        Err(_) => 0,
+        Err(_) => {
+            STOP.store(1, Ordering::SeqCst);
+            if let Some(h) = JOIN.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = h.join();
+            }
+            state_lock().take();
+            0
+        }
     }
 }
 
 /// Записать накопленное на диск (перед тем как окно читает файлы).
+/// С потока интерфейса не зовём WinAPI окон сами: просим поток счёта досчитать
+/// и записать, и ждём его. Иначе заголовок окна «Света» и замок взаимно ждут друг друга.
 #[no_mangle]
 pub extern "C" fn svet_usage_flush() -> i32 {
-    if THREAD.load(Ordering::SeqCst) != 0 {
-        tick(false); // досчитать текущий отрезок до этой секунды
+    let tid = THREAD.load(Ordering::SeqCst);
+    if tid == 0 {
+        return save_state();
     }
-    match STATE.lock().unwrap().as_mut() {
-        Some(st) => {
-            save(st);
-            1
+    if unsafe { GetCurrentThreadId() } == tid {
+        tick(false);
+        return save_state();
+    }
+    let ev = FLUSH_EV.load(Ordering::SeqCst);
+    if ev.is_null() {
+        return save_state();
+    }
+    unsafe {
+        ResetEvent(ev); // до Post, иначе поток успеет сигналить в уже сброшенное событие
+        if PostThreadMessageW(tid, WM_APP_FLUSH, 0, 0) == 0 {
+            return save_state();
         }
-        None => 0,
+        WaitForSingleObject(ev, 2000);
     }
+    1
 }
 
-/// Остановить счёт и сохранить.
+/// Остановить счёт и сохранить. Не возвращается, пока поток счёта не вышел:
+/// сразу после этого программу можно выгрузить из памяти (FreeLibrary).
 #[no_mangle]
 pub extern "C" fn svet_usage_stop() {
     let tid = THREAD.swap(0, Ordering::SeqCst);
+    STOP.store(1, Ordering::SeqCst);
     if tid != 0 {
-        tick(false);
-        GEN.fetch_add(1, Ordering::SeqCst);
-        unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
+        unsafe { PostThreadMessageW(tid, WM_APP_STOP, 0, 0) };
     }
-    if let Some(mut st) = STATE.lock().unwrap().take() {
+    if let Some(h) = JOIN.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = h.join();
+    }
+    GEN.fetch_add(1, Ordering::SeqCst);
+    STOP.store(0, Ordering::SeqCst);
+    if let Some(mut st) = state_lock().take() {
         save(&mut st);
     }
 }
