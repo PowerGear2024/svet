@@ -80,7 +80,7 @@ func init() {
 }
 
 // paintSurf: рисунок → маска скруглённого окна и предумножение альфы.
-func paintSurf(s *surf, draw func(canvas), radius float64, noise bool) {
+func paintSurf(s *surf, draw func(canvas), radius float64, noise bool, inkTop int) {
 	clear(s.pix)
 	c := newCanvas(s.dc)
 	draw(c)
@@ -91,9 +91,37 @@ func paintSurf(s *surf, draw func(canvas), radius float64, noise bool) {
 	// скругление углов и зерно — по полосам строк, на всех ядрах процессора
 	parallelRows(h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
-			fy := float64(y) + 0.5
-			dy := math.Max(math.Max(r-fy, fy-(float64(h)-r)), 0)
 			row := s.pix[y*w*4 : (y+1)*w*4]
+			if inkTop > 0 && y < inkTop {
+				// Над плашкой только чернила: точка, красный текст и тень. Пустое место прозрачно
+				// и клики сквозь него уходят на обои.
+				for x := 0; x < w; x++ {
+					i := x * 4
+					lum := row[i]
+					if row[i+1] > lum {
+						lum = row[i+1]
+					}
+					if row[i+2] > lum {
+						lum = row[i+2]
+					}
+					if lum == 0 {
+						row[i+3] = 0
+						continue
+					}
+					a := 255
+					if lum < 180 {
+						a = int(lum)*3 + 48
+						if a > 255 {
+							a = 255
+						}
+					}
+					row[i+3] = byte(a)
+				}
+				continue
+			}
+			fy := float64(y-inkTop) + 0.5
+			pillH := float64(h - inkTop)
+			dy := math.Max(math.Max(r-fy, fy-(pillH-r)), 0)
 			g := grain[(y&63)*64 : (y&63)*64+64]
 			for x := 0; x < w; x++ {
 				i := x * 4
@@ -214,7 +242,7 @@ func (l *lwin) render() {
 		return
 	}
 	s := getSurf(l.hwnd, l.w, l.h)
-	paintSurf(s, l.draw, float64(S(l.radius())), l.noise())
+	paintSurf(s, l.draw, float64(S(l.radius())), l.noise(), l.inkTop())
 	pt := POINT{int32(l.x), int32(l.y + l.offset())}
 	sz := SIZE{int32(l.w), int32(l.h)}
 	src := POINT{}
@@ -362,6 +390,18 @@ func redraw(h uintptr) {
 }
 
 // alpha — прозрачность кадра: при перетаскивании окно чуть «приподнимается» и светлеет насквозь.
+// inkTop — пиксели над непрозрачной плашкой. У мини-виджета это подпись тревоги.
+func (l *lwin) inkTop() int {
+	if l == nil || miniL == nil || l != miniL {
+		return 0
+	}
+	top := l.h - S(miniH)
+	if top < 0 {
+		return 0
+	}
+	return top
+}
+
 func (l *lwin) alpha() byte {
 	a := 255 * l.a
 	if l == dragL {

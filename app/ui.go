@@ -17,7 +17,7 @@ const (
 	alertH    = 146.0
 	settingsH = 640.0
 	noticeH   = 180.0 // уведомление внутри того же окна, что и меню
-	appVer    = "2.17"
+	appVer    = "2.18"
 )
 
 const (
@@ -1027,6 +1027,9 @@ func click(hwnd uintptr, id string) {
 			if tab == 3 {
 				switchTab(0)
 			}
+		}
+		if miniL != nil && miniL.vis {
+			miniL.relayout()
 		}
 	case id == "watch":
 		openWatch()

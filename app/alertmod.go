@@ -211,7 +211,11 @@ func alertTick() {
 		modSetVer("svetalert", s.Version)
 	}
 	prev := alertCur
+	wasAlert := miniAlertActive()
 	alertCur = s
+	if miniAlertActive() != wasAlert && miniL != nil && miniL.vis {
+		miniL.relayout()
+	}
 	if s.Stale || (!s.OK && s.Error != "") {
 		return
 	}

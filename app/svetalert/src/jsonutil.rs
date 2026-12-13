@@ -217,6 +217,21 @@ pub fn parse_json(s: &str) -> Result<Val, String> {
     }
 }
 
+/// Весь текст — один JSON. Пустое тело, обрезки и хвост после значения — ошибка.
+pub fn parse_json_exact(s: &str) -> Result<Val, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err("json".into());
+    }
+    let mut p = P { s: s.as_bytes(), i: 0 };
+    let v = p.parse().ok_or_else(|| "json".to_string())?;
+    p.skip();
+    if p.i != p.s.len() {
+        return Err("json".into());
+    }
+    Ok(v)
+}
+
 /// json_escape — строка внутри JSON-кавычек.
 pub fn json_escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());

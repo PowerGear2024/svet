@@ -4,14 +4,16 @@
 //! UkraineAlarm v3: массив регионов только с активными тревогами. Нет записи — active: false.
 //! В область попадает лишь activeAlerts.type == AIR.
 
-use crate::jsonutil::{parse_json, Val};
-use crate::region::{norm, region_of};
+use crate::jsonutil::{parse_json, parse_json_exact, Val};
+use crate::region::{exact_uid, norm, region_by_uid, region_of};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Oblast {
     pub name: String,
     pub active: bool,
     pub changed: String,
+    /// Точные uid, из-за которых запись активна (для журнала и отладочной строки).
+    pub uids: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -33,7 +35,7 @@ fn push_pair(out: &mut Vec<Oblast>, name: String, active: bool, changed: String)
         }
         return;
     }
-    out.push(Oblast { name, active, changed });
+    out.push(Oblast { name, active, changed, uids: Vec::new() });
 }
 
 fn status_active(s: &str) -> Option<bool> {
@@ -53,14 +55,16 @@ fn from_state_value(name: &str, v: &Val, out: &mut Vec<Oblast>) {
             }
         }
         Val::Obj(_) => {
-            let active = v.get("alertnow").and_then(|x| x.as_bool())
-                .or_else(|| v.get("active").and_then(|x| x.as_bool()))
+            // Короткая лента ubilling: только alertnow. Поле changed там обновляется
+            // на каждом опросе и не является временем начала тревоги.
+            if let Some(active) = v.get("alertnow").and_then(|x| x.as_bool()) {
+                push_pair(out, name.into(), active, String::new());
+                return;
+            }
+            let active = v.get("active").and_then(|x| x.as_bool())
                 .or_else(|| v.get("status").and_then(|x| x.as_str()).and_then(status_active))
                 .unwrap_or(false);
-            let changed = v.get("changed").and_then(|x| x.as_str())
-                .or_else(|| v.get("started_at").and_then(|x| x.as_str()))
-                .unwrap_or("")
-                .to_string();
+            let changed = v.get("started_at").and_then(|x| x.as_str()).unwrap_or("").to_string();
             push_pair(out, name.into(), active, changed);
         }
         _ => {}
@@ -154,13 +158,22 @@ fn json_id(v: &Val) -> String {
 }
 
 fn blank_oblasts() -> Vec<Oblast> {
-    let mut out = Vec::new();
-    for r in crate::region::REGIONS {
-        for name in r.names {
-            out.push(Oblast { name: (*name).to_string(), active: false, changed: String::new() });
-        }
+    crate::region::REGIONS
+        .iter()
+        .map(|r| Oblast { name: r.names[0].to_string(), active: false, changed: String::new(), uids: Vec::new() })
+        .collect()
+}
+
+fn mark_uid(out: &mut [Oblast], uid: &str, changed: &str) {
+    let Some(region) = region_by_uid(uid) else { return };
+    let Some(e) = out.iter_mut().find(|e| norm(&e.name) == norm(region.names[0])) else { return };
+    e.active = true;
+    if !e.uids.iter().any(|u| u == uid) {
+        e.uids.push(uid.to_string());
     }
-    out
+    if e.changed.is_empty() || (!changed.is_empty() && changed < e.changed.as_str()) {
+        e.changed = changed.to_string();
+    }
 }
 
 /// Самая ранняя метка AIR. Нет ни одного AIR — None (INFO/ARTILLERY/CUSTOM не считаются).
@@ -185,24 +198,56 @@ fn air_changed(region: &Val) -> Option<String> {
     if found { Some(best) } else { None }
 }
 
-/// `/api/v3/alerts`: только регионы с активными тревогами. Остальные области — active: false.
+/// `/api/v3/alerts`: только регионы с активными тревогами. Пустое тело, не-JSON,
+/// текст 429 и обрезанный JSON — ошибка, а не «тревог нет».
+/// Город активен, если AIR есть у его области, района, громады или города.
+/// Совпадение id только целиком; имя и regionType не включают чужой район.
 pub fn parse_ukrainealarm(body: &str) -> Result<Vec<Oblast>, String> {
-    let v = parse_json(body).map_err(|_| "json".to_string())?;
+    let v = parse_json_exact(body).map_err(|_| "json".to_string())?;
     let arr = v.as_arr().ok_or_else(|| "feed".to_string())?;
     let mut out = blank_oblasts();
     for item in arr {
         let Some(changed) = air_changed(item) else { continue };
-        let id = json_id(item);
-        let name = json_str(item, "regionName");
-        let eng = json_str(item, "regionEngName");
-        let ty = json_str(item, "regionType");
-        let Some(canon) = crate::region::ua_canonical(&id, name, eng, ty) else { continue };
-        if let Some(e) = out.iter_mut().find(|e| norm(&e.name) == norm(canon)) {
-            e.active = true;
-            if e.changed.is_empty() || (!changed.is_empty() && changed < e.changed) {
-                e.changed = changed;
-            }
+        let id_owned = json_id(item);
+        let Some(id) = exact_uid(&id_owned) else { continue };
+        mark_uid(&mut out, id, &changed);
+    }
+    Ok(out)
+}
+
+fn alert_finished(v: &Val) -> bool {
+    match v.get("finished_at") {
+        None | Some(Val::Null) => false,
+        Some(Val::Str(s)) if s.is_empty() => false,
+        Some(_) => true,
+    }
+}
+
+fn aiu_alerts(v: &Val) -> Option<&[Val]> {
+    v.get("raw")
+        .and_then(|r| r.get("alerts"))
+        .and_then(|a| a.as_arr())
+        .or_else(|| v.get("alerts").and_then(|a| a.as_arr()))
+}
+
+/// Сырая лента alerts.in.ua через ubilling `?source=aiu&raw`.
+/// Считается только `alert_type == air_raid`. Артиллерия и уличные бои,
+/// в том числе тянущиеся с 2024 года, город не включают.
+pub fn parse_aiu_raw(body: &str) -> Result<Vec<Oblast>, String> {
+    let v = parse_json_exact(body).map_err(|_| "json".to_string())?;
+    let alerts = aiu_alerts(&v).ok_or_else(|| "feed".to_string())?;
+    let mut out = blank_oblasts();
+    for a in alerts {
+        let kind = json_str(a, "alert_type");
+        if !kind.eq_ignore_ascii_case("air_raid") {
+            continue;
         }
+        if alert_finished(a) {
+            continue;
+        }
+        let Some(id) = exact_uid(json_str(a, "location_uid")) else { continue };
+        let changed = json_str(a, "started_at").to_string();
+        mark_uid(&mut out, id, &changed);
     }
     Ok(out)
 }
@@ -249,7 +294,7 @@ mod tests {
         assert!(!uzh.active);
         let kh = hit_region(&feed, "kharkiv").unwrap();
         assert!(kh.active);
-        assert_eq!(kh.changed, "2026-12-13 12:22:15");
+        assert!(kh.changed.is_empty(), "changed ubilling не время начала");
         let ky = hit_region(&feed, "kyiv").unwrap();
         assert!(ky.active);
         assert_eq!(ky.oblast, "м. Київ");
@@ -285,14 +330,13 @@ mod tests {
     fn ukrainealarm_air_changed_and_absent_inactive() {
         let body = r#"[{"regionId":"22","regionType":"State","regionName":"Харківська область","regionEngName":"Kharkivska oblast","lastUpdate":"2026-12-13T17:00:00Z","activeAlerts":[{"regionId":"22","regionType":"State","type":"AIR","lastUpdate":"2026-12-13T16:45:00Z"}]}]"#;
         let feed = parse_ukrainealarm(body).unwrap();
-        assert_eq!(feed.len(), crate::region::REGIONS.iter().map(|r| r.names.len()).sum());
+        assert_eq!(feed.len(), crate::region::REGIONS.len());
         let kh = entry(&feed, "Харківська область");
         assert!(kh.active);
         assert_eq!(kh.changed, "2026-12-13T16:45:00Z");
         assert!(!entry(&feed, "Закарпатська область").active);
         assert!(entry(&feed, "Закарпатська область").changed.is_empty());
         assert!(!entry(&feed, "м. Київ").active);
-        assert!(!entry(&feed, "Київська область").active);
         let hit = hit_region(&feed, "kharkiv").unwrap();
         assert!(hit.active);
         assert_eq!(hit.changed, "2026-12-13T16:45:00Z");
@@ -303,7 +347,7 @@ mod tests {
     fn ukrainealarm_ignores_non_air_and_districts() {
         let body = r#"[
             {"regionId":"22","regionType":"State","regionName":"Харківська область","regionEngName":"Kharkivska oblast","lastUpdate":"2026-12-13T17:00:00Z","activeAlerts":[{"type":"ARTILLERY","lastUpdate":"2026-12-13T16:45:00Z"},{"type":"INFO","lastUpdate":"2026-12-13T16:00:00Z"},{"type":"CUSTOM","lastUpdate":"2026-12-13T15:00:00Z"}]},
-            {"regionId":"22","regionType":"District","regionName":"Богодухівський район","regionEngName":"Bohodukhivskyi raion","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T12:00:00Z"}]},
+            {"regionId":"126","regionType":"District","regionName":"Богодухівський район","regionEngName":"Bohodukhivskyi raion","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T12:00:00Z"}]},
             {"regionId":"27","regionType":"State","regionName":"Львівська область","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T04:00:00Z"},{"type":"ARTILLERY","lastUpdate":"2026-12-13T01:00:00Z"}]}
         ]"#;
         let feed = parse_ukrainealarm(body).unwrap();
@@ -316,70 +360,154 @@ mod tests {
     }
 
     #[test]
-    fn ukrainealarm_kyiv_city_is_not_oblast() {
+    fn ukrainealarm_kyiv_city_oblast_and_districts() {
         let city_only = r#"[{"regionId":"31","regionType":"State","regionName":"м. Київ","regionEngName":"Kyiv","lastUpdate":"2026-12-13T18:00:00Z","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T17:30:00Z"}]}]"#;
         let feed = parse_ukrainealarm(city_only).unwrap();
         assert!(entry(&feed, "м. Київ").active);
         assert_eq!(entry(&feed, "м. Київ").changed, "2026-12-13T17:30:00Z");
-        assert!(!entry(&feed, "Київська область").active);
+        assert_eq!(entry(&feed, "м. Київ").uids, vec!["31".to_string()]);
         let hit = hit_region(&feed, "kyiv").unwrap();
         assert!(hit.active);
         assert_eq!(hit.changed, "2026-12-13T17:30:00Z");
         assert_eq!(hit.oblast, "м. Київ");
+        assert!(!hit_region(&feed, "kharkiv").unwrap().active);
 
         let oblast_only = r#"[{"regionId":14,"regionType":"State","regionName":"Київська область","regionEngName":"Kyivska oblast","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T09:00:00Z"},{"type":"AIR","lastUpdate":"2026-12-13T08:15:00Z"}]}]"#;
         let feed = parse_ukrainealarm(oblast_only).unwrap();
-        assert!(!entry(&feed, "м. Київ").active);
-        assert!(entry(&feed, "Київська область").active);
-        assert_eq!(entry(&feed, "Київська область").changed, "2026-12-13T08:15:00Z");
+        assert!(entry(&feed, "м. Київ").active);
+        assert_eq!(entry(&feed, "м. Київ").changed, "2026-12-13T08:15:00Z");
+
+        let district = r#"[{"regionId":"13104","regionType":"District","regionName":"Голосіївський район","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T12:00:00Z"}]}]"#;
+        assert!(hit_region(&parse_ukrainealarm(district).unwrap(), "kyiv").unwrap().active);
+        let bucha = r#"[{"regionId":"75","regionType":"District","regionName":"Бучанський район","regionEngName":"Buchanskyi raion","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T12:00:00Z"}]}]"#;
+        assert!(!hit_region(&parse_ukrainealarm(bucha).unwrap(), "kyiv").unwrap().active);
 
         let split = r#"[
             {"regionId":"31","regionType":"City","regionName":"Київ","regionEngName":"Kyiv","activeAlerts":[{"type":"ARTILLERY","lastUpdate":"2026-12-13T10:00:00Z"}]},
             {"regionId":"14","regionType":"State","regionName":"Київська область","regionEngName":"Kyivska oblast","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T09:30:00Z"}]}
         ]"#;
         let feed = parse_ukrainealarm(split).unwrap();
-        assert!(!entry(&feed, "м. Київ").active);
-        assert!(entry(&feed, "Київська область").active);
-        assert_eq!(hit_region(&feed, "kyiv").unwrap().changed, "2026-12-13T09:30:00Z");
-
-        let both = r#"[
-            {"regionId":"31","regionType":"State","regionName":"м. Київ","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T11:00:00Z"}]},
-            {"regionId":"14","regionType":"State","regionName":"Київська область","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T07:00:00Z"}]}
-        ]"#;
-        let feed = parse_ukrainealarm(both).unwrap();
         assert!(entry(&feed, "м. Київ").active);
-        assert!(entry(&feed, "Київська область").active);
-        assert_eq!(hit_region(&feed, "kyiv").unwrap().changed, "2026-12-13T07:00:00Z");
+        assert_eq!(hit_region(&feed, "kyiv").unwrap().changed, "2026-12-13T09:30:00Z");
     }
 
     #[test]
-    fn ukrainealarm_matches_eng_name_and_every_id() {
-        let by_eng = r#"[{"regionId":"1","regionType":"Community","regionName":"","regionEngName":"Kharkivska oblast","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T16:45:00Z"}]}]"#;
-        let feed = parse_ukrainealarm(by_eng).unwrap();
-        assert!(entry(&feed, "Харківська область").active);
+    fn ukrainealarm_exact_ids_not_names_or_prefixes() {
+        let by_name = r#"[{"regionId":"1","regionType":"Community","regionName":"","regionEngName":"Kharkivska oblast","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T16:45:00Z"}]}]"#;
+        let feed = parse_ukrainealarm(by_name).unwrap();
+        assert!(!entry(&feed, "Харківська область").active);
         assert!(!entry(&feed, "Закарпатська область").active);
+
+        let prefixed = r#"[
+            {"regionId":"110","regionType":"District","regionName":"Закарпатська область","regionEngName":"Zakarpatska oblast","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T01:00:00Z"}]},
+            {"regionId":"1100","regionType":"","regionName":"Закарпатська область","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T01:00:00Z"}]},
+            {"regionId":"011","regionType":"State","regionName":"Закарпатська область","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T01:00:00Z"}]}
+        ]"#;
+        assert!(!hit_region(&parse_ukrainealarm(prefixed).unwrap(), "uzh").unwrap().active);
 
         let quiet = parse_ukrainealarm("[]").unwrap();
         assert!(quiet.iter().all(|o| !o.active && o.changed.is_empty()));
+        assert!(parse_ukrainealarm("").is_err());
+        assert!(parse_ukrainealarm("   ").is_err());
         assert!(parse_ukrainealarm("{").is_err());
         assert!(parse_ukrainealarm(r#"{"states":{}}"#).is_err());
+        assert!(parse_ukrainealarm("The number of requests in 1 minute has been exceeded. Please try again later.").is_err());
+        assert!(parse_ukrainealarm(r#"[{"regionId":"22","activeAlerts":[{"type":"AIR"}]"#).is_err());
+        assert!(parse_ukrainealarm("[] trailing").is_err());
 
         for r in crate::region::REGIONS {
-            for (i, uid) in r.ua_ids.iter().enumerate() {
+            for uid in r.uids {
                 let body = format!(
-                    r#"[{{"regionId":"{uid}","regionType":"State","regionName":"{}","regionEngName":"{}","lastUpdate":"2026-12-13T12:00:00Z","activeAlerts":[{{"type":"AIR","lastUpdate":"2026-12-13T11:00:00Z"}}]}}]"#,
-                    r.names[i], r.eng[i]
+                    r#"[{{"regionId":"{uid}","regionType":"District","regionName":"чужа назва","regionEngName":"Wrong","lastUpdate":"2026-12-13T12:00:00Z","activeAlerts":[{{"type":"AIR","lastUpdate":"2026-12-13T11:00:00Z"}}]}}]"#
                 );
                 let feed = parse_ukrainealarm(&body).unwrap();
                 for o in &feed {
-                    let expect = o.name == r.names[i];
+                    let expect = o.name == r.names[0];
                     assert_eq!(o.active, expect, "{} id {uid} entry {}", r.id, o.name);
                     if expect {
                         assert_eq!(o.changed, "2026-12-13T11:00:00Z");
+                        assert_eq!(o.uids, vec![(*uid).to_string()]);
                     }
                 }
                 assert!(hit_region(&feed, r.id).unwrap().active, "{}", r.id);
             }
         }
+    }
+
+    #[test]
+    fn kharkiv_city_level_not_other_raions() {
+        let raion = r#"[{"regionId":"124","regionType":"District","regionName":"Харківський район","regionEngName":"Kharkivskyi raion","lastUpdate":"2026-12-13T18:40:57Z","activeAlerts":[{"regionId":"124","regionType":"District","type":"AIR","lastUpdate":"2026-12-13T18:40:57Z"}]}]"#;
+        let feed = parse_ukrainealarm(raion).unwrap();
+        assert!(hit_region(&feed, "kharkiv").unwrap().active);
+        assert_eq!(entry(&feed, "Харківська область").changed, "2026-12-13T18:40:57Z");
+        assert!(!hit_region(&feed, "uzh").unwrap().active);
+
+        let hromada = r#"[{"regionId":"1293","regionType":"State","regionName":"м. Харків та Харківська територіальна громада","regionEngName":"Kharkiv","lastUpdate":"2026-12-13T18:41:37Z","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T18:41:37Z"}]}]"#;
+        let feed = parse_ukrainealarm(hromada).unwrap();
+        assert!(hit_region(&feed, "kharkiv").unwrap().active);
+        assert_eq!(entry(&feed, "Харківська область").uids, vec!["1293".to_string()]);
+        assert!(!entry(&feed, "м. Київ").active);
+
+        let lozova = r#"[{"regionId":"128","regionType":"District","regionName":"Лозівський район","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T17:30:00Z"}]},{"regionId":"127","regionType":"District","regionName":"Берестинський район","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T17:40:00Z"}]},{"regionId":"125","regionType":"District","regionName":"Ізюмський район","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T17:50:00Z"}]}]"#;
+        let feed = parse_ukrainealarm(lozova).unwrap();
+        assert!(!hit_region(&feed, "kharkiv").unwrap().active);
+        assert!(entry(&feed, "Харківська область").uids.is_empty());
+
+        let city = r#"[{"regionId":6293,"regionType":"City","regionName":"м. Харків","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T18:41:37Z"}]}]"#;
+        assert!(hit_region(&parse_ukrainealarm(city).unwrap(), "kharkiv").unwrap().active);
+
+        let no_oblast_row = r#"[{"regionId":"22","regionType":"State","regionName":"Харківська область","activeAlerts":[{"type":"ARTILLERY","lastUpdate":"2024-01-01T00:00:00Z"}]}]"#;
+        assert!(!hit_region(&parse_ukrainealarm(no_oblast_row).unwrap(), "kharkiv").unwrap().active);
+    }
+
+    #[test]
+    fn aiu_raw_matches_same_city_ids_and_ignores_other_kinds() {
+        let kharkiv_raion = r#"{"source":"aiu","cachedat":"2026-12-13 20:42:00","raw":{"alerts":[
+            {"location_title":"Харківський район","location_type":"raion","alert_type":"air_raid","location_uid":"124","location_oblast":"Харківська область","started_at":"2026-12-13T18:40:57Z","finished_at":null},
+            {"location_title":"Вовчанська територіальна громада","location_type":"hromada","alert_type":"artillery_shelling","location_uid":"1313","started_at":"2024-06-01T00:00:00Z","finished_at":null},
+            {"location_title":"Луганська область","location_type":"oblast","alert_type":"urban_fights","location_uid":"16","started_at":"2022-04-04T16:45:39.000Z","finished_at":null}
+        ]}}"#;
+        let feed = parse_aiu_raw(kharkiv_raion).unwrap();
+        assert!(hit_region(&feed, "kharkiv").unwrap().active);
+        assert_eq!(entry(&feed, "Харківська область").uids, vec!["124".to_string()]);
+        assert!(!hit_region(&feed, "uzh").unwrap().active);
+
+        let hromada = r#"{"alerts":[{"location_title":"Харківська територіальна громада","location_type":"hromada","alert_type":"air_raid","location_uid":"1293","started_at":"2026-12-13T18:41:37Z","finished_at":null},{"location_title":"м. Харків","location_type":"city","alert_type":"air_raid","location_uid":"6293","started_at":"2026-12-13T18:41:37Z","finished_at":null}]}"#;
+        let feed = parse_aiu_raw(hromada).unwrap();
+        assert!(hit_region(&feed, "kharkiv").unwrap().active);
+        let mut ids = entry(&feed, "Харківська область").uids.clone();
+        ids.sort();
+        assert_eq!(ids, vec!["1293".to_string(), "6293".to_string()]);
+
+        let lozova = r#"{"raw":{"alerts":[
+            {"location_title":"Лозівський район","location_type":"raion","alert_type":"air_raid","location_uid":"128","started_at":"2026-12-13T17:30:00Z","finished_at":null},
+            {"location_title":"Берестинський район","location_type":"raion","alert_type":"air_raid","location_uid":"127","started_at":"2026-12-13T17:40:00Z","finished_at":null},
+            {"location_title":"Ізюмський район","location_type":"raion","alert_type":"air_raid","location_uid":"125","started_at":"2026-12-13T17:50:00Z","finished_at":null},
+            {"location_title":"Харківська територіальна громада","location_type":"hromada","alert_type":"artillery_shelling","location_uid":"1293","started_at":"2024-02-01T00:00:00Z","finished_at":null},
+            {"location_title":"м. Харків","location_type":"city","alert_type":"urban_fights","location_uid":"6293","started_at":"2024-03-01T00:00:00Z","finished_at":null}
+        ]}}"#;
+        assert!(!hit_region(&parse_aiu_raw(lozova).unwrap(), "kharkiv").unwrap().active);
+
+        let done = r#"{"alerts":[{"location_uid":"124","location_type":"raion","alert_type":"air_raid","started_at":"2026-12-13T18:00:00Z","finished_at":"2026-12-13T19:00:00Z"}]}"#;
+        assert!(!hit_region(&parse_aiu_raw(done).unwrap(), "kharkiv").unwrap().active);
+
+        assert!(parse_aiu_raw("").is_err());
+        assert!(parse_aiu_raw("The number of requests in 1 minute has been exceeded").is_err());
+        assert!(parse_aiu_raw("{\"raw\":{\"alerts\":[").is_err());
+    }
+
+    #[test]
+    fn ubilling_short_reads_only_alertnow() {
+        let body = r#"{"states":{
+            "Харківська область":{"alertnow":false,"changed":"2026-12-13 20:42:00"},
+            "Закарпатська область":{"alertnow":true,"changed":"2026-12-13 20:42:00","active":false}
+        }}"#;
+        let feed = parse_feed(body).unwrap();
+        let kh = hit_region(&feed, "kharkiv").unwrap();
+        assert!(!kh.active);
+        assert!(kh.changed.is_empty());
+        let uzh = hit_region(&feed, "uzh").unwrap();
+        assert!(uzh.active);
+        assert!(uzh.changed.is_empty(), "changed короткой ленты не время начала");
     }
 }

@@ -45,7 +45,7 @@ func TestDLLNeedsUpdate(t *testing.T) {
 }
 
 func TestVersionsAre213(t *testing.T) {
-	if appVer != "2.17" {
+	if appVer != "2.18" {
 		t.Fatal("app", appVer)
 	}
 }
@@ -123,6 +123,6 @@ func TestVersionsAre213Rest(t *testing.T) {
 		}
 	}
 	checkRC("svetstat/svetstat.rc", "2.10", "2,10,0,0")
-	checkRC("svetalert/svetalert.rc", "1.2.0", "1,2,0,0")
+	checkRC("svetalert/svetalert.rc", "1.2.1", "1,2,1,0")
 	checkRC("svetguard/svetguard.rc", "1.3.0", "1,3,0,0")
 }

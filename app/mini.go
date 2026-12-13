@@ -13,6 +13,8 @@ import (
 const (
 	miniW = 244.0 // на 24 шире прежних 220: «Весь день» и точка питания не теснятся
 	miniH = 58.0
+	// Полоска над плашкой, только пока идёт воздушная тревога. Сама плашка не растёт.
+	miniAlertBand = 28.0
 )
 
 var (
@@ -24,16 +26,26 @@ var (
 func newMini() {
 	miniL = &lwin{
 		hwnd: miniHwnd, draw: drawMini,
-		size: func() (float64, float64) { return miniW, miniH },
+		size: func() (float64, float64) { return miniW, miniH + miniBand() },
 		place: func(w, h int) (int, int) {
+			// cfg хранит левый верх плашки, не окна: при тревоге окно растёт вверх, плашка стоит.
 			mu.Lock()
 			pos, x, y := cfg.MiniPos, cfg.MiniX, cfg.MiniY
 			mu.Unlock()
+			pillW, pillH := S(miniW), S(miniH)
+			var px, py int
 			if pos {
-				return clampToScreen(x, y, w, h)
+				px, py = x, y
+			} else {
+				wa := workArea()
+				px, py = int(wa.Right)-pillW-S(12), int(wa.Top)+S(12)
 			}
-			wa := workArea()
-			return int(wa.Right) - w - S(12), int(wa.Top) + S(12) // по умолчанию — вверху справа
+			px, py = clampToScreen(px, py, pillW, pillH)
+			if h < pillH {
+				h = pillH
+			}
+			_ = w
+			return px, py - (h - pillH)
 		},
 		radius: func() float64 { return 18 },
 		noise:  func() bool { return true },
@@ -67,9 +79,58 @@ func widgetRect() (x, y, w, h int, ok bool) {
 		return 0, 0, 0, 0, false
 	}
 	if miniL != nil && miniL.w > 0 && miniL.h > 0 {
-		return miniL.x, miniL.y, miniL.w, miniL.h, true
+		pillH := S(miniH)
+		band := miniL.h - pillH
+		if band < 0 {
+			band = 0
+		}
+		return miniL.x, miniL.y + band, miniL.w, pillH, true
 	}
 	return miniAnchor()
+}
+
+// miniAlertActive — над плашкой только идущая воздушная тревога, не «тихо» и не сторож.
+func miniAlertActive() bool {
+	return alertOn() && alertOK && alertCur.Active && !alertCur.Stale
+}
+
+func miniBand() float64 {
+	if miniAlertActive() {
+		return miniAlertBand
+	}
+	return 0
+}
+
+func miniAlertCaption() string {
+	if !miniAlertActive() {
+		return ""
+	}
+	el := alertCur.Elapsed
+	if el < 1 {
+		el = 60
+	}
+	return trf("Тревога · %s", durText(time.Duration(el)*time.Second))
+}
+
+// miniLayout — экранное место окна и плашки. pillX/pillY не сдвигаются, когда над плашкой появляется подпись.
+type miniLayout struct {
+	winX, winY, winW, winH     int
+	pillX, pillY, pillW, pillH int
+	labelH                     int
+	showLabel                  bool
+}
+
+func layoutMiniWindow(pillX, pillY int, band float64) miniLayout {
+	pillW, pillH := S(miniW), S(miniH)
+	extra := 0
+	if band > 0 {
+		extra = S(band)
+	}
+	return miniLayout{
+		winX: pillX, winY: pillY - extra, winW: pillW, winH: pillH + extra,
+		pillX: pillX, pillY: pillY, pillW: pillW, pillH: pillH,
+		labelH: extra, showLabel: extra > 0,
+	}
 }
 
 // anchorFromMini — левый верхний угол окна w×h, выросшего прямо из мини-виджета.
@@ -155,23 +216,34 @@ func miniOn() bool {
 
 func drawMini(c canvas) {
 	W, H := miniW, miniH
+	Hwin := H + miniBand()
+	if miniL != nil && miniL.hTo > 0 {
+		Hwin = miniL.curH()
+	}
+	top := Hwin - H
+	if top < 0 {
+		top = 0
+	}
+	if top > 1 {
+		drawMiniAlert(c, top, W)
+	}
 	now := clock()
 	in := todayView(statusInfo(now), now) // до завтрашнего отключения не считаем
 	P := auroraPal()
 	sk := auroraSkin()
 	t := animSec()
 
-	// фон: то же сияние цвета статуса, только компактнее
-	c.fill(0, 0, W, H, 0x070A12)
-	c.blob(30+10*math.Sin(t*0.5), H/2, 70, 46, P[0], 170)
-	c.blob(W-40+12*math.Cos(t*0.4), H/2+6*math.Sin(t*0.6), 80, 40, P[1], 120)
+	// фон: то же сияние цвета статуса, только компактнее. Над плашкой фона нет.
+	c.fill(0, top, W, H, 0x070A12)
+	c.blob(30+10*math.Sin(t*0.5), top+H/2, 70, 46, P[0], 170)
+	c.blob(W-40+12*math.Cos(t*0.4), top+H/2+6*math.Sin(t*0.6), 80, 40, P[1], 120)
 	bg := col(0x070A12)
-	c.gradRound(0, 0, W, H, 0, 0, 0, W, 0, gstop{0, bg, 40}, gstop{0.45, bg, 150}, gstop{1, bg, 205})
-	c.borderA(0.5, 0.5, W-1, H-1, 18, cWhite, 34, 1)
+	c.gradRound(0, top, W, H, 0, 0, top, W, top, gstop{0, bg, 40}, gstop{0.45, bg, 150}, gstop{1, bg, 205})
+	c.borderA(0.5, top+0.5, W-1, H-1, 18, cWhite, 34, 1)
 
 	// молния в кружке — живёт так же, как в шапке окна
 	sc := fxMix(func(k string) col { return auroraKeyPal(k)[2] })
-	cx, cy := 29.0, H/2
+	cx, cy := 29.0, top+H/2
 	ba, z := 255.0, 0.0
 	switch in.key {
 	case "green":
@@ -197,34 +269,22 @@ func drawMini(c canvas) {
 		bw = fSemibold
 	}
 	miniHits = nil
-	chipW := 0.0
-	label, cl, on := modulePill()
 	dotC, dotOn := guardPowerDot()
 	dotSlot := 0.0
 	if dotOn {
 		// только точка, без «От сети 100%»: подпись не заезжает на «Весь день»
 		dotSlot = 26
-		drawMiniPowerDot(c, W-16, 18, dotC)
-		addHit(&miniHits, c, W-28, 6, 22, 24, "watch")
+		drawMiniPowerDot(c, W-16, top+18, dotC)
+		addHit(&miniHits, c, W-28, top+6, 22, 24, "watch")
 	}
-	if on {
-		chipW = textW(label, 10, fSemibold) + 20
-		if chipW > 112 {
-			chipW = 112
-		}
-		px := W - 8 - dotSlot - chipW
-		c.roundA(px, 9, chipW, 18, 9, cl, 42)
-		c.circle(px+9, 18, 3.2, cl)
-		c.text(label, px+14, 9, chipW-18, 18, 10, fSemibold, cl, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
-	}
-	textRoom := W - 64 - chipW - dotSlot
+	textRoom := W - 64 - dotSlot
 	if textRoom < 48 {
 		textRoom = 48
 	}
 	if textW(big, bs, bw) > textRoom {
 		bs = 13
 	}
-	c.marquee(big, 54, 8, textRoom, 24, bs, bw, sk.text, DT_SINGLELINE|DT_VCENTER)
+	c.marquee(big, 54, top+8, textRoom, 24, bs, bw, sk.text, DT_SINGLELINE|DT_VCENTER)
 	cap := in.caption
 	switch {
 	case in.off && !in.until.IsZero():
@@ -237,17 +297,38 @@ func drawMini(c canvas) {
 	if multiPlaces() {
 		cap = placeName() + " · " + cap
 	}
-	c.marquee(cap, 54, 30, W-64, 18, 10.5, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER)
+	c.marquee(cap, 54, top+30, W-64, 18, 10.5, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER)
 
 	// тонкая полоска: сколько прошло до следующего события
 	if in.hasUntil && in.until.After(in.since) {
 		f := math.Max(0.02, math.Min(1, float64(now.Sub(in.since))/float64(in.until.Sub(in.since))))
 		x0, w := 54.0, W-70
-		c.roundA(x0, H-8, w, 3, 1.5, cWhite, 26)
-		c.gradRound(x0, H-8, w*f, 3, 1.5, x0, 0, x0+w*f, 0, gstop{0, P[1], 60}, gstop{1, P[0], 255})
-		currentFlow(c, x0, H-9, w*f, 5, P[2])
+		c.roundA(x0, top+H-8, w, 3, 1.5, cWhite, 26)
+		c.gradRound(x0, top+H-8, w*f, 3, 1.5, x0, 0, x0+w*f, 0, gstop{0, P[1], 60}, gstop{1, P[0], 255})
+		currentFlow(c, x0, top+H-9, w*f, 5, P[2])
 	}
-	drawLift(c, miniL, W, H, 18)
+	drawLiftBox(c, miniL, 0, top, W, H, 18)
+}
+
+// drawMiniAlert — красный текст с точкой над плашкой, без подложки.
+// Тень держит строку читаемой на любых обоях.
+func drawMiniAlert(c canvas, band, W float64) {
+	text := miniAlertCaption()
+	if text == "" {
+		return
+	}
+	cx, cy := 16.0, band*0.55
+	c.blob(cx, cy, 9, 9, cRed, 110)
+	c.circleA(cx, cy, 4.2, cRed, 230)
+	c.circle(cx, cy, 2.4, cRed)
+	c.circleA(cx, cy, 1.1, cWhite, 220)
+	x, room := 28.0, W-36
+	size := 13.0
+	for size > 11 && tabTextWidth(text, size, textW) > room {
+		size -= 0.5
+	}
+	c.text(text, x+1, 1, room, band-1, size, fSemibold, 0x14060A, DT_SINGLELINE|DT_VCENTER)
+	c.text(text, x, 0, room, band-1, size, fSemibold, cRed, DT_SINGLELINE|DT_VCENTER)
 }
 
 // drawMiniPowerDot — маленькая светящаяся точка: зелёная от сети, янтарная от батареи.

@@ -147,26 +147,19 @@ func dpiWidth(logical, scale float64) float64 {
 }
 
 // drawMainTabs рисует только подписи вкладок. «Шкала | Коло» живёт в области графика,
-// иначе пять вкладок («Сьогодні» … «Сторож») обрезаются многоточием.
+// а ряд вкладок остаётся внутри компактной ширины без многоточия.
 func drawMainTabs(c canvas, sk skin, W float64) {
 	tabs := mainTabs()
 	if len(tabs) == 0 {
 		return
 	}
-	size := 12.0
-	left, right := 28.0, W-16
-	var xs, ws []float64
-	for {
-		widths := make([]float64, len(tabs))
-		for i, t := range tabs {
-			widths[i] = textW(t.label, size, fSemibold)
-		}
-		var sc float64
-		xs, ws, _, _, sc = tabRow(widths, left, right, 0, 6, 18)
-		if sc >= 0.999 || size <= 8.5 {
-			break
-		}
-		size = math.Max(8.5, size*sc)
+	labels := make([]string, len(tabs))
+	for i, t := range tabs {
+		labels[i] = t.label
+	}
+	xs, ws, size := layoutMainTabs(labels, W, textW)
+	if len(xs) != len(tabs) {
+		return
 	}
 	up := animP(tabT0, 260*time.Millisecond)
 	pi, oi := tabPos(tabs, tab), tabPos(tabs, tabOld)
@@ -215,9 +208,58 @@ func scheduleChrome(d mainData) float64 {
 	return 0
 }
 
-func popupWidth() float64 {
-	if alertOn() || guardOn() {
-		return 440
+func popupWidth() float64 { return popupW }
+
+// tabTextWidth — ширина подписи. Если GDI не посчитал, оценка по числу букв.
+func tabTextWidth(s string, size float64, measure func(string, float64, int) float64) float64 {
+	if measure == nil {
+		measure = textW
 	}
-	return popupW
+	w := measure(s, size, fSemibold)
+	if w > 0 && w < 4000 {
+		return w
+	}
+	n := 0
+	for range s {
+		n++
+	}
+	return float64(n) * size * 0.62
+}
+
+// layoutMainTabs раскладывает подписи в компактной ширине окна.
+// Сначала полный размер, затем чуть меньший шрифт. Окно из-за вкладок не растёт,
+// подписи не обрезаются многоточием и не наезжают друг на друга.
+func layoutMainTabs(labels []string, W float64, measure func(string, float64, int) float64) (xs, ws []float64, size float64) {
+	if len(labels) == 0 || W <= 0 {
+		return
+	}
+	left, right := 18.0, W-18
+	for _, sz := range []float64{12, 11.5, 11, 10.5, 10, 9.5} {
+		widths := make([]float64, len(labels))
+		for i, lab := range labels {
+			widths[i] = tabTextWidth(lab, sz, measure)
+		}
+		xs, ws, _, _, sc := tabRow(widths, left, right, 0, 4, 16)
+		if len(xs) != len(labels) {
+			continue
+		}
+		end := xs[len(xs)-1] + ws[len(ws)-1]
+		ok := sc >= 0.999 && end <= right+0.2
+		for i := range xs {
+			if ws[i]+0.2 < widths[i] {
+				ok = false
+			}
+			if i+1 < len(xs) && xs[i]+ws[i] > xs[i+1]+0.01 {
+				ok = false
+			}
+			if xs[i] < left-0.01 {
+				ok = false
+			}
+		}
+		size = sz
+		if ok {
+			return xs, ws, sz
+		}
+	}
+	return xs, ws, size
 }
