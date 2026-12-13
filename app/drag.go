@@ -221,7 +221,12 @@ func abs(v int) int {
 // clampToScreen держит окно в рабочей области монитора (без панели задач):
 // на панель «Пуск» оно не заезжает ни при перетаскивании, ни при запуске.
 func clampToScreen(x, y, w, h int) (int, int) {
-	wa := workAreaAt(x+w/2, y+h/2)
+	return clampToWork(x, y, w, h, workAreaAt(x+w/2, y+h/2))
+}
+
+// clampToWork держит прямоугольник внутри уже известной рабочей области.
+// Край впритык к границе области остаётся на месте — лишнего отступа нет.
+func clampToWork(x, y, w, h int, wa RECT) (int, int) {
 	if wa.Right <= wa.Left || wa.Bottom <= wa.Top {
 		return x, y
 	}

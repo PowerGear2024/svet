@@ -58,8 +58,65 @@ func miniAnchor() (x, y, w, h int, ok bool) {
 	return x, y, w, h, true
 }
 
-// placeFromMini — координаты окна w×h так, чтобы оно «росло» от виджета:
-// правый край по виджету, снизу от него, а если места нет — сверху.
+// widgetRect — прямоугольник мини-виджета в экранных пикселях.
+// Если виджет уже разложен — берём его текущее место (то, что на экране),
+// иначе то же место, куда он встанет.
+func widgetRect() (x, y, w, h int, ok bool) {
+	if !miniOn() {
+		return 0, 0, 0, 0, false
+	}
+	if miniL != nil && miniL.w > 0 && miniL.h > 0 {
+		return miniL.x, miniL.y, miniL.w, miniL.h, true
+	}
+	return miniAnchor()
+}
+
+// anchorFromMini — левый верхний угол окна w×h, выросшего прямо из мини-виджета.
+// Край, у которого стоит виджет, не сдвигается: над панелью задач совпадают нижние
+// края и окно растёт вверх, у верхнего края экрана совпадают верхние и оно растёт
+// вниз. Слева и справа так же. Зазора между окном и виджетом нет.
+func anchorFromMini(w, h int) (int, int, bool) {
+	ax, ay, aw, ah, ok := widgetRect()
+	if !ok {
+		return 0, 0, false
+	}
+	wa := workAreaAt(ax+aw/2, ay+ah/2)
+	x, y := growFrom(ax, ay, aw, ah, w, h, wa)
+	return x, y, true
+}
+
+// growFrom ставит окно w×h так, чтобы оно росло из прямоугольника виджета
+// (ax, ay, aw, ah) внутри рабочей области wa. Сторона, где до края области
+// меньше места, остаётся впритык к виджету; противоположная уезжает.
+// Если окно не влезает целиком, его прижимает к рабочей области.
+func growFrom(ax, ay, aw, ah, w, h int, wa RECT) (int, int) {
+	var x int
+	if ax-int(wa.Left) < int(wa.Right)-(ax+aw) {
+		x = ax // ближе к левому краю — растём вправо, левые края совпадают
+	} else {
+		x = ax + aw - w // ближе к правому — растём влево, правые края совпадают
+	}
+	var y int
+	if ay-int(wa.Top) > int(wa.Bottom)-(ay+ah) {
+		y = ay + ah - h // ближе к низу (панель задач) — растём вверх
+	} else {
+		y = ay // ближе к верху — растём вниз
+	}
+	return clampToWork(x, y, w, h, wa)
+}
+
+// stickRight — у двух прямоугольников общий или более близкий правый край.
+func stickRight(x1, w1, x2, w2 int) bool {
+	return abs((x1+w1)-(x2+w2)) < abs(x1-x2)
+}
+
+// stickBottom — общий или более близкий нижний край.
+func stickBottom(y1, h1, y2, h2 int) bool {
+	return abs((y1+h1)-(y2+h2)) < abs(y1-y2)
+}
+
+// placeFromMini — координаты уведомления w×h рядом с виджетом, не поверх него:
+// правый край по виджету, сразу под ним, а если снизу нет места — над ним.
 func placeFromMini(w, h int) (int, int, bool) {
 	ax, ay, aw, ah, ok := miniAnchor()
 	if !ok {
@@ -71,7 +128,7 @@ func placeFromMini(w, h int) (int, int, bool) {
 	if y+h > int(wa.Bottom)-S(4) {
 		y = ay - h - S(10) // снизу не помещается — ставим сверху
 	}
-	cx, cy := clampToScreen(x, y, w, h)
+	cx, cy := clampToWork(x, y, w, h, wa)
 	return cx, cy, true
 }
 
