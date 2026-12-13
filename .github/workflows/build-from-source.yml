@@ -33,6 +33,18 @@ jobs:
           cargo build --release
           copy target\release\svetstat.dll ..\svetstat.dll
 
+      - name: Build svetalert.dll
+        working-directory: app/svetalert
+        run: |
+          cargo build --release
+          copy target\release\svetalert.dll ..\svetalert.dll
+
+      - name: Build svetguard.dll
+        working-directory: app/svetguard
+        run: |
+          cargo build --release
+          copy target\release\svetguard.dll ..\svetguard.dll
+
       - name: Build Свет.exe
         working-directory: app
         shell: bash
@@ -60,7 +72,7 @@ jobs:
           fi
           notes=$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME")
           go run ./release sign -repo "$GITHUB_REPOSITORY" -ru "$notes" -uk "$notes" -en "$notes" Свет.exe
-          cp svetstat.dll dist/
+          cp -f svetstat.dll svetalert.dll svetguard.dll dist/
 
       - name: Create release
         working-directory: app
@@ -68,6 +80,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/Svet.exe dist/svetstat.dll dist/latest.json \
+          gh release create "$GITHUB_REF_NAME" dist/Svet.exe dist/svetstat.dll dist/svetalert.dll dist/svetguard.dll dist/latest.json \
             --repo "$GITHUB_REPOSITORY" --title "Свет ${GITHUB_REF_NAME#v}" \
             --notes "$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")"

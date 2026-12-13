@@ -16,7 +16,8 @@ const (
 	alertW    = 344.0
 	alertH    = 146.0
 	settingsH = 640.0
-	appVer    = "2.10"
+	noticeH   = 180.0 // уведомление внутри того же окна, что и меню
+	appVer    = "2.11"
 )
 
 const (
@@ -33,7 +34,21 @@ var (
 	dropOpen   bool
 	alertGlyph = icWarning
 	dropX      float64 // правый край кнопки очереди — к нему прижато меню
+	alertBadge string
+	alertActs  []alertAct
 )
+
+type alertAct struct {
+	id, label string
+}
+
+func noticeHeight() float64 {
+	h := noticeH
+	if alertBadge != "" {
+		h += 26
+	}
+	return h
+}
 
 // cityName — название выбранного города.
 func cityName() string {
@@ -60,47 +75,10 @@ func addHit(hs *[]hit, c canvas, x, y, w, h float64, id string) {
 var measDC uintptr
 
 func textW(s string, size float64, weight int) float64 {
-	if s == "" {
-		return 0
-	}
 	if measDC == 0 {
 		measDC = call(pCreateCompatibleDC, 0)
 	}
-	if measDC == 0 {
-		return 0
-	}
 	return canvas{dc: measDC}.measure(s, size, weight)
-}
-
-// strWidth — ширина строки. Если шрифт ещё не измерить (нет GDI), оценка с запасом,
-// чтобы карточка скорее выросла, чем обрезала текст.
-func strWidth(s string, size float64, weight int) float64 {
-	if s == "" {
-		return 0
-	}
-	if w := textW(s, size, weight); w > 0.5 {
-		return w
-	}
-	return estTextW(s, size)
-}
-
-func estTextW(s string, size float64) float64 {
-	w := 0.0
-	for _, r := range s {
-		switch {
-		case r == ' ':
-			w += size * 0.33
-		case r > 0x7F:
-			w += size * 0.68
-		case r >= 'A' && r <= 'Z':
-			w += size * 0.70
-		case r >= '0' && r <= '9':
-			w += size * 0.58
-		default:
-			w += size * 0.54
-		}
-	}
-	return w
 }
 
 func ivText(iv []Interval) string {
@@ -359,7 +337,7 @@ func popupHeight() float64 {
 
 func drawPopup(c canvas) {
 	popHits = nil
-	W, H := popupW, popupHeight()
+	W, H := popupWidth(), popupHeight()
 	if popL != nil && popL.vis {
 		H = popL.curH() // высота в середине плавного изменения
 	} else if snapH > 0 {
@@ -469,8 +447,8 @@ func drawDropdown(c canvas, sk skin, q string, W, H float64) {
 
 // ---------- настройки ----------
 
-// settingsContentH — высота всех разделов настроек (3 раздела, 20 строк).
-const settingsContentH = 3*(22+12) + 20*44.0
+// settingsContentH — высота всех разделов настроек (3 раздела, 22 строки).
+const settingsContentH = 3*(22+12) + 22*44.0
 
 // settingsHeight — сколько влезает: не выше settingsH и экрана; остальное прокручивается.
 func settingsHeight() float64 {
@@ -640,7 +618,7 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 	label(r+7*rh, tr("Тихие часы"), tr("С 23:00 до 07:00 — без звука"))
 	toggle(r+7*rh, "sw:quiet", quiet)
 
-	r = section(tr("Система"), 9)
+	r = section(tr("Система"), 11)
 	label(r, tr("Язык"), "")
 	segmented(r, 168, []string{"Рус", "Укр", "Eng"}, []string{"lang:ru", "lang:uk", "lang:en"}, "lang:"+curLang())
 	r += rh
@@ -664,6 +642,10 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 		c.text(tr("Открыть")+" ›", bx, by, bw, 30, 11.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
 		addHit(&popHits, c, x0, r, cw, rh, "usage")
 	}
+	label(r+rh, tr("Модуль тревог"), moduleStatusLine("svetalert"))
+	toggle(r+rh, "sw:alert", alertOn())
+	label(r+2*rh, tr("Модуль сторожа"), moduleStatusLine("svetguard"))
+	toggle(r+2*rh, "sw:guard", guardOn())
 	sub := tr("Обновлено в ") + upd
 	if upd == "" {
 		sub = tr("Нет данных")
@@ -671,20 +653,20 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 	if busy {
 		sub = tr("Обновляю…")
 	}
-	label(r+rh, tr("Обновить график"), sub)
+	label(r+3*rh, tr("Обновить график"), sub)
 	bx := x0 + cw - 14 - 32
-	sk.btn(c, bx, r+rh+(rh-32)/2, 32, 32, hover == "refresh", false)
-	c.glyph(icRefresh, bx, r+rh+(rh-32)/2, 32, 32, 10.5, sk.text)
-	addHit(&popHits, c, x0, r+rh, cw, rh, "refresh")
+	sk.btn(c, bx, r+3*rh+(rh-32)/2, 32, 32, hover == "refresh", false)
+	c.glyph(icRefresh, bx, r+3*rh+(rh-32)/2, 32, 32, 10.5, sk.text)
+	addHit(&popHits, c, x0, r+3*rh, cw, rh, "refresh")
 
-	label(r+2*rh, tr("Обновлять автоматически"), tr("Новые версии ставятся ночью сами"))
-	toggle(r+2*rh, "sw:autoupd", !cfg.NoAutoUpdate)
+	label(r+4*rh, tr("Обновлять автоматически"), tr("Новые версии ставятся ночью сами"))
+	toggle(r+4*rh, "sw:autoupd", !cfg.NoAutoUpdate)
 	{ // обновление программы: состояние и кнопка
 		usub, ubtn, uid := updStatus()
-		label(r+3*rh, tr("Обновление программы"), usub)
+		label(r+5*rh, tr("Обновление программы"), usub)
 		if ubtn != "" {
 			ubw := textW(ubtn, 11.5, fSemibold) + 24
-			ubx, uby := x0+cw-12-ubw, r+3*rh+(rh-30)/2
+			ubx, uby := x0+cw-12-ubw, r+5*rh+(rh-30)/2
 			sk.btn(c, ubx, uby, ubw, 30, hover == uid, false)
 			c.text(ubtn, ubx, uby, ubw, 30, 11.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
 			if uid != "" {
@@ -853,157 +835,6 @@ func drawAlert(c canvas) {
 	drawNotice(c, alertW, alertH, &alertHits)
 }
 
-const (
-	noticeTitleY    = 38.0
-	noticeTitleH    = 24.0
-	noticeBtnH      = 32.0
-	noticeBtnBottom = 14.0
-	noticeGapBtn    = 16.0 // воздух между текстом и кнопкой «Понятно»
-	noticeLineH     = 18.0
-	noticeTextX     = 46.0
-	noticeRight     = 16.0
-	noticeMaxH      = 560.0
-)
-
-type noticeLayout struct {
-	H       float64
-	badgeY  []float64
-	badgeH  []float64
-	bodyY   float64
-	lineY   []float64
-	lineH   []float64
-	buttonY float64
-	bullets bool
-	textW   float64
-}
-
-// wrapLines — сколько строк займёт текст шириной width.
-func wrapLines(s string, width, size float64, weight int) int {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0
-	}
-	if width <= 1 {
-		return 1
-	}
-	lines := 1
-	w := 0.0
-	space := strWidth(" ", size, weight)
-	for _, word := range strings.Fields(s) {
-		ww := strWidth(word, size, weight)
-		if ww > width {
-			if w > 0 {
-				lines++
-			}
-			extra := int(math.Ceil(ww / width))
-			if extra < 1 {
-				extra = 1
-			}
-			lines += extra - 1
-			w = math.Mod(ww, width)
-			if w == 0 {
-				w = width
-			}
-			continue
-		}
-		if w > 0 && w+space+ww > width {
-			lines++
-			w = ww
-			continue
-		}
-		if w == 0 {
-			w = ww
-		} else {
-			w += space + ww
-		}
-	}
-	return lines
-}
-
-// layoutNotice считает высоту карточки по бейджам и строкам: кнопка сразу под текстом,
-// без пустой «дыры» и без обрезки.
-func layoutNotice(W float64, badges, lines []string, paragraph string) noticeLayout {
-	var n noticeLayout
-	n.textW = W - noticeTextX - noticeRight
-	if n.textW < 40 {
-		n.textW = 40
-	}
-	y := noticeTitleY + noticeTitleH + 6
-	for _, b := range badges {
-		b = strings.TrimSpace(b)
-		if b == "" {
-			continue
-		}
-		h := 22.0
-		if wrapLines(b, n.textW-16, 11, fSemibold) > 1 {
-			h = 36
-		}
-		n.badgeY = append(n.badgeY, y)
-		n.badgeH = append(n.badgeH, h)
-		y += h + 6
-	}
-	n.bodyY = y
-	var blocks []string
-	if len(lines) > 0 {
-		n.bullets = true
-		blocks = lines
-	} else if strings.TrimSpace(paragraph) != "" {
-		blocks = []string{paragraph}
-	}
-	for _, ln := range blocks {
-		ln = strings.TrimSpace(ln)
-		if ln == "" {
-			continue
-		}
-		width := n.textW
-		if n.bullets {
-			width -= strWidth("• ", 11, fRegular)
-			if width < 40 {
-				width = 40
-			}
-		}
-		rows := wrapLines(ln, width, 11, fRegular)
-		if rows < 1 {
-			rows = 1
-		}
-		h := noticeLineH * float64(rows)
-		n.lineY = append(n.lineY, y)
-		n.lineH = append(n.lineH, h)
-		y += h + 4
-	}
-	if len(n.lineY) > 0 {
-		y -= 4
-	}
-	n.buttonY = y + noticeGapBtn
-	n.H = n.buttonY + noticeBtnH + noticeBtnBottom
-	return n
-}
-
-func noticeContent() (badges, lines []string, paragraph string) {
-	badges = alertBadges
-	lines = alertLines
-	if len(lines) == 0 {
-		paragraph = strings.ReplaceAll(alertBody, " – ", "\u00a0–\u00a0")
-	}
-	return
-}
-
-// noticeHeight — высота окна-уведомления по фактическому тексту.
-func noticeHeight() float64 {
-	b, lines, para := noticeContent()
-	h := layoutNotice(popupW, b, lines, para).H
-	if h > noticeMaxH {
-		h = noticeMaxH
-	}
-	wa := workArea()
-	if wa.Bottom > wa.Top && scale > 0 {
-		if maxH := float64(wa.Bottom-wa.Top)/scale - 24; maxH > 160 && h > maxH {
-			h = maxH
-		}
-	}
-	return h
-}
-
 func drawNotice(c canvas, W, H float64, hits *[]hit) {
 	sk := auroraSkinPal([3]col{alertColor, mix(alertColor, 0x5B21F0, 0.55), mix(alertColor, cWhite, 0.35)})
 	sk.panel(c, W, H, 22)
@@ -1023,60 +854,38 @@ func drawNotice(c canvas, W, H float64, hits *[]hit) {
 	c.glyph(icClose, W-12-26, 8, 26, 26, 8, sk.text)
 	c.blob(28+shake, 50, 16, 16, alertColor, 110)
 	c.glyph(alertGlyph, 16+shake, 38, 24, 24, 12, alertColor)
-	c.marquee(alertTitle, noticeTextX, noticeTitleY, W-noticeTextX-noticeRight, noticeTitleH, 13.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
-
-	badges, lines, para := noticeContent()
-	m := layoutNotice(W, badges, lines, para)
-	var shownBadges []string
-	for _, b := range badges {
-		if strings.TrimSpace(b) != "" {
-			shownBadges = append(shownBadges, strings.TrimSpace(b))
+	c.marquee(alertTitle, 46, 38, W-46-16, 24, 13.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
+	bodyY := 62.0
+	if alertBadge != "" {
+		bw := textW(alertBadge, 11, fSemibold) + 16
+		if bw > W-62 {
+			bw = W - 62
 		}
+		c.roundA(46, 64, bw, 20, 10, alertColor, 36)
+		c.text(alertBadge, 46, 64, bw, 20, 11, fSemibold, alertColor, DT_SINGLELINE|DT_VCENTER|DT_CENTER|DT_END_ELLIPSIS)
+		bodyY = 88
 	}
-	for i := range m.badgeY {
-		if i >= len(shownBadges) {
-			break
-		}
-		b := shownBadges[i]
-		y, h := m.badgeY[i], m.badgeH[i]
-		tw := strWidth(b, 11, fSemibold)
-		bw := math.Min(m.textW, tw+16)
-		flags := uintptr(DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
-		if h > 22 {
-			bw = m.textW
-			flags = DT_WORDBREAK | DT_END_ELLIPSIS
-		}
-		c.roundA(noticeTextX, y, bw, h, 8, alertColor, 56)
-		c.borderA(noticeTextX+0.5, y+0.5, bw-1, h-1, 8, alertColor, 160, 1)
-		c.text(b, noticeTextX+8, y, bw-16, h, 11, fSemibold, cWhite, flags)
-	}
-	// пока окно меняет высоту, кнопка едет с нижним краем; в покое совпадает с расчётом
-	by := m.buttonY
-	if H > 0 && math.Abs(H-m.H) > 1 {
-		by = H - noticeBtnBottom - noticeBtnH
-	}
-	limit := by - noticeGapBtn
-	if m.bullets {
-		for i, ln := range lines {
-			if i >= len(m.lineY) || m.lineY[i] >= limit {
-				break
+	body := strings.ReplaceAll(alertBody, " – ", "\u00a0–\u00a0") // диапазон не рвём переносом
+	c.text(body, 46, bodyY, W-46-16, math.Max(28, H-bodyY-52), 11, fRegular, sk.sub, DT_WORDBREAK|DT_END_ELLIPSIS)
+	bw, bh := 92.0, 32.0
+	bx, by := W-16-bw, H-14-bh
+	if len(alertActs) > 0 {
+		x := W - 16
+		for i := len(alertActs) - 1; i >= 0; i-- {
+			a := alertActs[i]
+			aw := textW(a.label, 12, fSemibold) + 28
+			x -= aw
+			hot := i == len(alertActs)-1
+			sk.btn(c, x, by, aw, bh, hover == a.id, hot)
+			tc := sk.sub
+			if hot {
+				tc = sk.text
 			}
-			h := m.lineH[i]
-			if m.lineY[i]+h > limit {
-				h = limit - m.lineY[i]
-			}
-			c.text("•  "+strings.TrimSpace(ln), noticeTextX, m.lineY[i], m.textW, h, 11, fRegular, sk.sub, DT_WORDBREAK|DT_END_ELLIPSIS)
+			c.text(a.label, x, by, aw, bh, 12, fSemibold, tc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+			addHit(hits, c, x, by, aw, bh, a.id)
+			x -= 8
 		}
-	} else if strings.TrimSpace(para) != "" && m.bodyY < limit {
-		h := limit - m.bodyY
-		if len(m.lineH) > 0 && m.lineH[0] < h {
-			h = m.lineH[0]
-		}
-		c.text(para, noticeTextX, m.bodyY, m.textW, h, 11, fRegular, sk.sub, DT_WORDBREAK|DT_END_ELLIPSIS)
-	}
-	bw, bh := 92.0, noticeBtnH
-	bx := W - 16 - bw
-	if alertAsk { // вопрос: «Да, света нет» / «Нет, это я»
+	} else if alertAsk { // вопрос: «Да, света нет» / «Нет, это я»
 		yw := 128.0
 		yx := W - 16 - yw
 		sk.btn(c, yx, by, yw, bh, hover == "yes", true)
@@ -1112,8 +921,8 @@ func click(hwnd uintptr, id string) {
 				dismissAlert()
 			}
 		case "open":
-			if alertAsk {
-				return // сначала ответьте на вопрос
+			if alertAsk || len(alertActs) > 0 {
+				return
 			}
 			openAlertSchedule()
 		}
@@ -1177,6 +986,46 @@ func click(hwnd uintptr, id string) {
 		} else {
 			usageStop()
 		}
+	case id == "sw:alert":
+		on := !alertOn()
+		save(func() { cfg.AlertOn = on })
+		if on {
+			moduleKick("svetalert")
+		} else {
+			alertStop()
+			if tab == 3 {
+				switchTab(0)
+			}
+		}
+	case id == "sw:guard":
+		on := !guardOn()
+		save(func() { cfg.GuardOn = on })
+		if on {
+			moduleKick("svetguard")
+		} else {
+			guardStop()
+			if tab == 4 {
+				switchTab(0)
+			}
+		}
+	case id == "gd:known" || strings.HasPrefix(id, "gd:known:"):
+		mac := guardPend
+		if strings.HasPrefix(id, "gd:known:") {
+			mac = strings.TrimPrefix(id, "gd:known:")
+		}
+		guardMark(mac, true)
+		if view == "alert" {
+			dismissAlert()
+		}
+	case id == "gd:hide" || strings.HasPrefix(id, "gd:hide:"):
+		mac := guardPend
+		if strings.HasPrefix(id, "gd:hide:") {
+			mac = strings.TrimPrefix(id, "gd:hide:")
+		}
+		guardMark(mac, false)
+		if view == "alert" {
+			dismissAlert()
+		}
 	case id == "sw:charge":
 		save(func() { cfg.ChargeRemind = !cfg.ChargeRemind })
 	case id == "sw:quiet":
@@ -1207,12 +1056,10 @@ func click(hwnd uintptr, id string) {
 		save(func() { cfg.ChargePct, _ = strconv.Atoi(id[3:]) })
 	case id == "ch:bar" || id == "ch:ring":
 		setChart(id[3:])
-	case id == "tab0":
-		switchTab(0)
-	case id == "tab1":
-		switchTab(1)
-	case id == "tab2":
-		switchTab(2)
+	case strings.HasPrefix(id, "tab"):
+		if n, err := strconv.Atoi(strings.TrimPrefix(id, "tab")); err == nil {
+			switchTab(n)
+		}
 	case id == "refresh":
 		fetch()
 	case strings.HasPrefix(id, "city:"):
@@ -1314,10 +1161,10 @@ func key(vk uintptr) {
 	case view != "main":
 		return
 	case vk == 0x27 || vk == 0x09: // → Tab
-		switchTab((tab + 1) % 3)
+		cycleTab(1)
 		dropOpen = false
 	case vk == 0x25: // ←
-		switchTab((tab + 2) % 3)
+		cycleTab(-1)
 		dropOpen = false
 	case vk == 0x51: // Q — меню очереди
 		toggleDrop()
@@ -1404,6 +1251,8 @@ func dismissAlert() {
 	back := alertBack
 	alertBack = ""
 	alertAsk = false
+	alertBadge = ""
+	alertActs = nil
 	alertUntil = time.Time{}
 	if popL == nil || !popL.shown {
 		if back != "" {
@@ -1426,6 +1275,8 @@ func dismissAlert() {
 func openAlertSchedule() {
 	alertBack = ""
 	alertAsk = false
+	alertBadge = ""
+	alertActs = nil
 	alertUntil = time.Time{}
 	view = "main"
 	if popL != nil && popL.vis {

@@ -191,10 +191,25 @@ func drawMini(c canvas) {
 	if !strings.ContainsAny(big, "0123456789") { // слова — не так грубо, как цифры
 		bw = fSemibold
 	}
-	if textW(big, bs, bw) > W-64 {
+	chipW := 0.0
+	if label, cl, on := modulePill(); on {
+		chipW = textW(label, 10, fSemibold) + 20
+		if chipW > 112 {
+			chipW = 112
+		}
+		cx := W - 8 - chipW
+		c.roundA(cx, 9, chipW, 18, 9, cl, 42)
+		c.circle(cx+9, 18, 3.2, cl)
+		c.text(label, cx+14, 9, chipW-18, 18, 10, fSemibold, cl, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+	}
+	textRoom := W - 64 - chipW
+	if textRoom < 48 {
+		textRoom = 48
+	}
+	if textW(big, bs, bw) > textRoom {
 		bs = 13
 	}
-	c.marquee(big, 54, 8, W-64, 24, bs, bw, sk.text, DT_SINGLELINE|DT_VCENTER)
+	c.marquee(big, 54, 8, textRoom, 24, bs, bw, sk.text, DT_SINGLELINE|DT_VCENTER)
 	cap := in.caption
 	switch {
 	case in.off && !in.until.IsZero():

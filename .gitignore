@@ -10,6 +10,8 @@
 
 # Сборочный мусор
 /app/svetstat/target/
+/app/svetalert/target/
+/app/svetguard/target/
 /app/dist/
 #/app/dllhash.go (коммитим как заглушку — сборка перезапишет)
 

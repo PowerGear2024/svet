@@ -40,10 +40,13 @@ type Config struct {
 	WarnMin    int    `json:"warn_min"`
 	Power      bool   `json:"power"`
 	NoTomorrow bool   `json:"no_tomorrow_notify"`
-	City       string `json:"city"`      // uzh | kharkiv
-	Lang       string `json:"lang"`      // ru | uk | en; пусто — по языку Windows
-	UsageOff   bool   `json:"usage_off"` // не считать использование ПК (svetstat.dll)
-	Pinned     bool   `json:"pinned"`    // окно закреплено поверх остальных и не прячется при клике мимо
+	City       string `json:"city"`                  // uzh | kharkiv
+	Lang       string `json:"lang"`                  // ru | uk | en; пусто — по языку Windows
+	UsageOff   bool   `json:"usage_off"`             // не считать использование ПК (svetstat.dll)
+	AlertOn    bool   `json:"alert_on"`              // модуль воздушных тревог (svetalert.dll)
+	GuardOn    bool   `json:"guard_on"`              // модуль сторожа (svetguard.dll)
+	AlertToken string `json:"alert_token,omitempty"` // необязательный ключ alerts.in.ua
+	Pinned     bool   `json:"pinned"`                // окно закреплено поверх остальных и не прячется при клике мимо
 	// PinX, PinY — куда перетащили закреплённое окно (экранные пиксели, левый верхний угол).
 	PinX   int  `json:"pin_x"`
 	PinY   int  `json:"pin_y"`
@@ -106,10 +109,9 @@ var (
 	lastDay    string
 	taskbarMsg uintptr
 
-	alertTitle, alertBody   string
-	alertBadges, alertLines []string // бейджи и строки уведомления об обновлении
-	alertColor              col
-	alertUntil              time.Time
+	alertTitle, alertBody string
+	alertColor            col
+	alertUntil            time.Time
 )
 
 // ---------- запуск ----------
@@ -191,7 +193,7 @@ func main() {
 	}
 	mainHwnd = call(pCreateWindowEx, 0, wptr("SvetMain"), wptr("Свет"), 0, 0, 0, 0, 0, 0, 0, hInst, 0)
 	popHwnd = call(pCreateWindowEx, WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED, wptr("SvetPopup"), wptr("Свет"), WS_POPUP,
-		0, 0, uintptr(S(popupW)), uintptr(S(popupHeight())), 0, 0, hInst, 0)
+		0, 0, uintptr(S(popupWidth())), uintptr(S(popupHeight())), 0, 0, hInst, 0)
 	alertHwnd = call(pCreateWindowEx, WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_LAYERED, wptr("SvetAlert"), wptr("Свет"), WS_POPUP,
 		0, 0, uintptr(S(alertW)), uintptr(S(alertH)), 0, 0, hInst, 0)
 	miniHwnd = call(pCreateWindowEx, WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_LAYERED, wptr("SvetMini"), wptr("Свет"), WS_POPUP,
@@ -222,6 +224,7 @@ func main() {
 		miniL.show()
 	}
 	usageStart() // статистика использования ПК (svetstat.dll)
+	modulesStart()
 	if firstRun || cfg.Pinned {
 		showPopup()
 	}
@@ -588,7 +591,7 @@ func initWindows() {
 	newMini()
 	popL = &lwin{
 		hwnd: popHwnd, activate: true, draw: drawPopup,
-		size: func() (float64, float64) { return popupW, popupHeight() },
+		size: func() (float64, float64) { return popupWidth(), popupHeight() },
 		place: func(w, h int) (int, int) {
 			mu.Lock()
 			pin, px, py := cfg.Pinned && cfg.PinPos, cfg.PinX, cfg.PinY
@@ -652,24 +655,14 @@ func hidePopup() {
 // showAlert разворачивает само окно виджета в уведомление (тот же якорь, что у меню).
 // Если меню уже открыто — оно плавно меняет высоту и после закрытия вернётся назад.
 func showAlert(color col, glyph rune, title, body string, autoHide time.Duration) {
-	alertBadges, alertLines = nil, nil
-	presentAlert(color, glyph, title, body, autoHide)
-}
-
-// showUpdateNotice — карточка обновления: бейдж «что именно» и строки заметок.
-func showUpdateNotice(n updNote, autoHide time.Duration) {
-	alertBadges = append([]string(nil), n.Badges...)
-	alertLines = append([]string(nil), n.Lines...)
-	presentAlert(cAccent, icRefresh, n.Title, "", autoHide)
-}
-
-func presentAlert(color col, glyph rune, title, body string, autoHide time.Duration) {
 	alertColor, alertGlyph, alertTitle, alertBody = color, glyph, title, body
 	alertUntil = time.Time{}
 	if autoHide > 0 {
 		alertUntil = time.Now().Add(autoHide)
 	}
 	alertAsk = false
+	alertBadge = ""
+	alertActs = nil
 	refreshMotion()
 	if motionOn {
 		alertZapT0 = time.Now()

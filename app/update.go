@@ -24,21 +24,18 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf16"
 )
 
 const (
@@ -56,23 +53,19 @@ type updPayload struct {
 	Notes     map[string]string `json:"notes"`
 	// Библиотека статистики — отдельно от exe. Её SHA-256 здесь подписан тем же
 	// ключом, поэтому DLL можно обновить, не пересобирая exe (и наоборот).
-	DLLURL   string            `json:"dll_url,omitempty"`
-	DLLSHA   string            `json:"dll_sha256,omitempty"`
-	DLLSize  int64             `json:"dll_size,omitempty"`
-	DLLNotes map[string]string `json:"dll_notes,omitempty"` // отдельные заметки модуля; пусто — берём notes
+	DLLURL  string `json:"dll_url,omitempty"`
+	DLLSHA  string `json:"dll_sha256,omitempty"`
+	DLLSize int64  `json:"dll_size,omitempty"`
+	// Модули качаются по отдельности. Старые клиенты поле не знают и пропускают.
+	Modules map[string]updModule `json:"modules,omitempty"`
 }
 
 // updPending — запись о только что поставленной версии (для отката и «Обновлено до»).
 type updPending struct {
-	From     string            `json:"from"`
-	To       string            `json:"to"`
-	At       time.Time         `json:"at"`
-	Notes    map[string]string `json:"notes"`
-	DLL      bool              `json:"dll,omitempty"`
-	DLLFrom  string            `json:"dll_from,omitempty"`
-	DLLTo    string            `json:"dll_to,omitempty"`
-	DLLSHA   string            `json:"dll_sha,omitempty"`
-	DLLNotes map[string]string `json:"dll_notes,omitempty"`
+	From  string            `json:"from"`
+	To    string            `json:"to"`
+	At    time.Time         `json:"at"`
+	Notes map[string]string `json:"notes"`
 }
 
 var (
@@ -89,11 +82,9 @@ var (
 	updDllReady bool   // скачана и проверена новая библиотека (отдельно от exe)
 	updDllBody  []byte // её содержимое
 	updDllSHA   string // её SHA-256 (из подписанного манифеста)
-
-	// что изменилось в svetstat.dll с прошлой успешной подмены — для карточки обновления
-	updDLLChanged        bool
-	updDLLFrom, updDLLTo string
-	updDLLSHANoted       string
+	updDllFrom  string
+	updDllTo    string
+	updDllNotes map[string]string
 )
 
 // updSource — откуда брать latest.json и exe: GitHub или (для проверки) локальная папка.
@@ -218,6 +209,10 @@ func updCheck() {
 			updSet("error", err.Error())
 			return
 		}
+		manMu.Lock()
+		manPay, manAt = p, time.Now()
+		manMu.Unlock()
+		updStageExtras(p)
 		if err := updCheckDLL(p); err != nil && !verNewer(p.Version, appVer) {
 			updSet("error", err.Error()) // exe тот же, а библиотеку скачать не вышло
 			return
@@ -287,13 +282,14 @@ func dllNeedsUpdate(manifestSHA, installedSHA string) bool {
 // этому подписанному хешу. exe при этом не трогаем. Первую установку (DLL ещё нет)
 // делает usageStart по встроенному хешу — здесь только обновление уже стоящей.
 func updCheckDLL(p updPayload) error {
-	if !dllNeedsUpdate(p.DLLSHA, curDLLHash()) {
+	m, ok := p.mod("svetstat")
+	if !ok || !dllNeedsUpdate(m.SHA256, curDLLHash()) {
 		return nil
 	}
-	url := p.DLLURL
+	url := m.URL
 	if d := os.Getenv("SVET_UPDATE_DIR"); d != "" {
 		url = filepath.Join(d, "svetstat.dll")
-	} else if !strings.HasPrefix(url, "https://github.com/"+updRepo+"/releases/download/") {
+	} else if !moduleURLAllowed(url, m.Filename) {
 		return fmt.Errorf("чужая ссылка на библиотеку")
 	}
 	body, err := updFetch(url)
@@ -302,12 +298,13 @@ func updCheckDLL(p updPayload) error {
 		return fmt.Errorf("%s", tr("не удалось скачать"))
 	}
 	sum := sha256.Sum256(body)
-	if !strings.EqualFold(hex.EncodeToString(sum[:]), p.DLLSHA) || (p.DLLSize > 0 && int64(len(body)) != p.DLLSize) {
+	if !strings.EqualFold(hex.EncodeToString(sum[:]), m.SHA256) || (m.Size > 0 && int64(len(body)) != m.Size) {
 		logLine("svetstat.dll не совпала с подписью")
 		return fmt.Errorf("файл библиотеки повреждён или подменён")
 	}
 	updMu.Lock()
-	updDllReady, updDllBody, updDllSHA = true, body, strings.ToLower(p.DLLSHA)
+	updDllReady, updDllBody, updDllSHA = true, body, strings.ToLower(m.SHA256)
+	updDllFrom, updDllTo, updDllNotes = modLocalVer("svetstat"), m.Version, m.Notes
 	updMu.Unlock()
 	return nil
 }
@@ -317,19 +314,20 @@ func updCheckDLL(p updPayload) error {
 func updApplyDLL() {
 	updMu.Lock()
 	body, sha := updDllBody, updDllSHA
-	notes, dllNotes := updPay.Notes, updPay.DLLNotes
+	from, to, notes := updDllFrom, updDllTo, updDllNotes
 	updDllReady, updDllBody = false, nil
 	updMu.Unlock()
 	if len(body) == 0 {
 		return
 	}
-	from := installedDLLVersion()
-	to := peFileVersion(body)
 	dllApprove(sha) // доверять новому хешу (он из подписанного манифеста)
+	dllApproveFile("svetstat.dll", sha)
+	title, text, badge := formatUpdateNotice("Модуль статистики обновлён", from, to, notes)
 	if usageOn() && usageMod != 0 {
 		if usageReload(body) {
+			modRemember("svetstat", to, sha)
 			logLine("библиотека статистики обновлена (" + sha[:8] + ")")
-			finishDLLUpdate(from, to, sha, notes, dllNotes, true)
+			showUpdateNotice(title, text, badge)
 		} else {
 			logLine("не удалось обновить библиотеку статистики: " + usageErr)
 		}
@@ -338,29 +336,11 @@ func updApplyDLL() {
 	p := filepath.Join(cfgDir, "svetstat.dll") // статистика выключена — обновим файл на диске
 	tmp := p + ".new"
 	if os.WriteFile(tmp, body, 0644) == nil && os.Rename(tmp, p) == nil {
+		modRemember("svetstat", to, sha)
 		logLine("библиотека статистики обновлена на диске (" + sha[:8] + ")")
-		finishDLLUpdate(from, to, sha, notes, dllNotes, false)
+		showUpdateNotice(title, text, badge)
 	} else {
 		os.Remove(tmp)
-	}
-}
-
-// finishDLLUpdate запоминает переход версии библиотеки. Карточку показываем сразу,
-// только если это отдельное обновление DLL: вместе с exe она войдёт в «Обновлено до».
-func finishDLLUpdate(from, to, sha string, notes, dllNotes map[string]string, announce bool) {
-	updMu.Lock()
-	updDLLFrom, updDLLTo, updDLLSHANoted = from, to, sha
-	updDLLChanged = true
-	deferCard := updState == "ready" && verNewer(updPay.Version, appVer)
-	updMu.Unlock()
-	if deferCard {
-		return // карточка «Обновлено до» после перезапуска скажет и про библиотеку
-	}
-	updMu.Lock()
-	updDLLChanged = false
-	updMu.Unlock()
-	if announce {
-		showUpdateNotice(dllUpdateNotice(from, to, sha, notes, dllNotes), 20*time.Second)
 	}
 }
 
@@ -435,6 +415,7 @@ func updTick(now time.Time) {
 		updNext = now.Add(6 * time.Hour)
 		updCheck()
 	}
+	modulesTick(now)
 	updMu.Lock()
 	st, p, applyAt := updState, updPay, updApplyAt
 	updMu.Unlock()
@@ -473,30 +454,19 @@ func updTick(now time.Time) {
 		cfg.UpdNotified = p.Version
 		saveJSON("config.json", cfg)
 		mu.Unlock()
-		lines := formatNotes(notesFor(p.Notes), p.Version)
-		lines = append(lines, tr("Обновить — в настройках, раздел «Система»."))
-		showUpdateNotice(updNote{Title: trf("Доступна версия %s", p.Version), Lines: lines}, 2*time.Minute)
+		showAlert(cAccent, icRefresh, trf("Доступна версия %s", p.Version), updNotes(p.Notes)+tr("Обновить — в настройках, раздел «Система»."), 2*time.Minute)
 	}
 }
 
-func notesFor(n map[string]string) string {
-	if len(n) == 0 {
-		return ""
+func updNotes(n map[string]string) string {
+	s := strings.TrimSpace(n[curLang()])
+	if s == "" {
+		s = strings.TrimSpace(n["uk"])
 	}
-	if s := strings.TrimSpace(n[curLang()]); s != "" {
-		return s
+	if s != "" {
+		s += " "
 	}
-	for _, k := range []string{"uk", "ru", "en"} {
-		if s := strings.TrimSpace(n[k]); s != "" {
-			return s
-		}
-	}
-	for _, s := range n {
-		if strings.TrimSpace(s) != "" {
-			return strings.TrimSpace(s)
-		}
-	}
-	return ""
+	return s
 }
 
 // updApply — поставить готовое обновление (поток окон).
@@ -507,11 +477,7 @@ func updApply() {
 		updMu.Unlock()
 		return
 	}
-	dllReady := updDllReady
 	updMu.Unlock()
-	if dllReady { // тот же релиз — библиотека успеет попасть в карточку после перезапуска
-		updApplyDLL()
-	}
 	if fileSHA(file) != p.SHA256 { // файл могли подменить, пока ждали ночи
 		os.Remove(file)
 		updSet("error", "файл обновления повреждён или подменён")
@@ -530,16 +496,7 @@ func updApply() {
 		updSet("error", "не удалось заменить программу: "+err.Error())
 		return
 	}
-	updMu.Lock()
-	dll, dFrom, dTo, dSha := updDLLChanged, updDLLFrom, updDLLTo, updDLLSHANoted
-	if dll {
-		updDLLChanged = false
-	}
-	updMu.Unlock()
-	pj, _ := json.Marshal(updPending{
-		From: appVer, To: p.Version, At: time.Now(), Notes: p.Notes,
-		DLL: dll, DLLFrom: dFrom, DLLTo: dTo, DLLSHA: dSha, DLLNotes: p.DLLNotes,
-	})
+	pj, _ := json.Marshal(updPending{From: appVer, To: p.Version, At: time.Now(), Notes: p.Notes})
 	os.WriteFile(filepath.Join(updDir(), "pending.json"), pj, 0644)
 	args := []string{exePath}
 	if autoStart {
@@ -609,7 +566,7 @@ func updFinish() {
 		return
 	}
 	logLine(fmt.Sprintf("обновление %s → %s прошло", pd.From, pd.To))
-	showUpdateNotice(appUpdateNotice(pd), 30*time.Second)
+	showAlert(cAccent, icRefresh, trf("Обновлено до %s", appVer), updNotes(pd.Notes)+trf("Было %s.", pd.From), 30*time.Second)
 }
 
 // updGuardRollback — сторож: новая версия падает раз за разом сразу после обновления.
@@ -673,244 +630,4 @@ func updStatus() (sub, btn, id string) {
 		return e, tr("Проверить"), "upd:check"
 	}
 	return tr("Проверка — раз в 6 часов"), tr("Проверить"), "upd:check"
-}
-
-// updNote — заголовок, бейджи «что обновилось» и строки заметок для карточки.
-type updNote struct {
-	Title  string
-	Badges []string
-	Lines  []string
-}
-
-var (
-	reVerPrefix = regexp.MustCompile(`(?i)^\s*v?(\d+(?:\.\d+)+)\s*:\s*`)
-	reWasTail   = regexp.MustCompile(`(?i)(?:^|\s)(?:было|було|was)\s+v?\d+(?:\.\d+)*\.?\s*$`)
-)
-
-// formatNotes режет текст релиза на строки: перевод строки, иначе «;», иначе
-// список из 3+ пунктов через запятую. Снимает повтор «2.9:» в начале и хвост «Было X.Y.».
-func formatNotes(raw string, vers ...string) []string {
-	s := strings.TrimSpace(raw)
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	s = stripWas(s)
-	if m := reVerPrefix.FindStringSubmatch(s); m != nil && versionListed(m[1], vers) {
-		s = strings.TrimSpace(s[len(m[0]):])
-		s = stripWas(s)
-	}
-	if s == "" {
-		return nil
-	}
-	var parts []string
-	switch {
-	case strings.Contains(s, "\n"):
-		parts = strings.Split(s, "\n")
-	case strings.Contains(s, ";"):
-		parts = strings.Split(s, ";")
-	default:
-		chunks := strings.Split(s, ", ")
-		if len(chunks) >= 3 {
-			parts = chunks
-		} else {
-			parts = []string{s}
-		}
-	}
-	var out []string
-	for _, p := range parts {
-		p = trimBullet(stripWas(p))
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func stripWas(s string) string {
-	s = strings.TrimSpace(reWasTail.ReplaceAllString(s, ""))
-	return strings.TrimSpace(strings.TrimRight(s, " "))
-}
-
-func trimBullet(s string) string {
-	s = strings.TrimSpace(s)
-	for _, p := range []string{"•", "-", "*", "–", "—"} {
-		if strings.HasPrefix(s, p) {
-			s = strings.TrimSpace(strings.TrimPrefix(s, p))
-		}
-	}
-	return strings.TrimSpace(s)
-}
-
-func versionListed(v string, vers []string) bool {
-	v = strings.TrimPrefix(strings.ToLower(v), "v")
-	for _, x := range vers {
-		x = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(x)), "v")
-		if x != "" && x == v {
-			return true
-		}
-	}
-	return false
-}
-
-// cleanVer приводит «v2.10.0.0» к «2.10».
-func cleanVer(s string) string {
-	s = strings.TrimSpace(s)
-	s = strings.TrimPrefix(s, "v")
-	s = strings.TrimPrefix(s, "V")
-	if s == "" {
-		return ""
-	}
-	parts := strings.Split(s, ".")
-	for _, p := range parts {
-		if p == "" {
-			return strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(s), "v"), "V"))
-		}
-		for _, r := range p {
-			if r < '0' || r > '9' {
-				return s
-			}
-		}
-	}
-	for len(parts) > 2 && parts[len(parts)-1] == "0" {
-		parts = parts[:len(parts)-1]
-	}
-	return strings.Join(parts, ".")
-}
-
-func dllVersionLine(from, to, sha string) string {
-	from, to = cleanVer(from), cleanVer(to)
-	switch {
-	case from != "" && to != "" && from != to:
-		return "svetstat.dll · " + from + " → " + to
-	case to != "":
-		return "svetstat.dll · v" + to
-	case len(sha) >= 8:
-		return "svetstat.dll · sha " + strings.ToLower(sha[:8])
-	default:
-		return "svetstat.dll"
-	}
-}
-
-func dllComponentLine(from, to, sha string) string {
-	from, to = cleanVer(from), cleanVer(to)
-	switch {
-	case from != "" && to != "" && from != to:
-		return trf("Модуль статистики (svetstat.dll): %s → %s", from, to)
-	case to != "":
-		return tr("Модуль статистики (svetstat.dll): обновлён") + " · v" + to
-	case len(sha) >= 8:
-		return tr("Модуль статистики (svetstat.dll): обновлён") + " · sha " + strings.ToLower(sha[:8])
-	default:
-		return tr("Модуль статистики (svetstat.dll): обновлён")
-	}
-}
-
-func dllFallbackLine() string {
-	return tr("Обновлён подсчёт программ, игр и сайтов. Данные остаются на этом компьютере.")
-}
-
-// dllUpdateNotice — карточка отдельного обновления svetstat.dll. Тело не бывает пустым.
-func dllUpdateNotice(from, to, sha string, notes, dllNotes map[string]string) updNote {
-	raw := notesFor(dllNotes)
-	if raw == "" {
-		raw = notesFor(notes)
-	}
-	lines := formatNotes(raw, to, from)
-	if len(lines) == 0 {
-		lines = []string{dllFallbackLine()}
-	}
-	return updNote{
-		Title:  tr("Модуль статистики обновлён"),
-		Badges: []string{dllVersionLine(from, to, sha)},
-		Lines:  lines,
-	}
-}
-
-// appUpdateNotice — карточка обновления программы и, если в том же релизе
-// сменилась библиотека, второй бейдж модуля статистики.
-func appUpdateNotice(pd updPending) updNote {
-	n := updNote{
-		Title:  trf("Обновлено до %s", pd.To),
-		Badges: []string{trf("Программа: %s → %s", cleanVer(pd.From), cleanVer(pd.To))},
-		Lines:  formatNotes(notesFor(pd.Notes), pd.To, pd.From),
-	}
-	if pd.DLL {
-		n.Badges = append(n.Badges, dllComponentLine(pd.DLLFrom, pd.DLLTo, pd.DLLSHA))
-		for _, ln := range formatNotes(notesFor(pd.DLLNotes), pd.DLLTo, pd.To) {
-			if !slices.Contains(n.Lines, ln) {
-				n.Lines = append(n.Lines, ln)
-			}
-		}
-	}
-	return n
-}
-
-func installedDLLVersion() string {
-	if cfgDir == "" {
-		return ""
-	}
-	b, err := os.ReadFile(filepath.Join(cfgDir, "svetstat.dll"))
-	if err != nil || len(b) == 0 {
-		return ""
-	}
-	return peFileVersion(b)
-}
-
-// peFileVersion читает FileVersion из ресурсов PE (то, что видно в свойствах файла).
-func peFileVersion(b []byte) string {
-	if len(b) < 16 {
-		return ""
-	}
-	key := utf16LE("FileVersion")
-	needle := append(append([]byte{}, key...), 0, 0)
-	for from := 0; from+len(needle) < len(b); {
-		i := bytes.Index(b[from:], needle)
-		if i < 0 {
-			return ""
-		}
-		i += from
-		from = i + 2
-		if i < 6 {
-			continue
-		}
-		start := i - 6
-		if start+6 > len(b) {
-			continue
-		}
-		wLen := binary.LittleEndian.Uint16(b[start:])
-		wVal := binary.LittleEndian.Uint16(b[start+2:])
-		wType := binary.LittleEndian.Uint16(b[start+4:])
-		if wType != 1 || wVal == 0 || wVal > 32 {
-			continue
-		}
-		if int(wLen) < 6+len(needle) || start+int(wLen) > len(b) {
-			continue
-		}
-		valOff := 6 + len(needle)
-		if pad := valOff % 4; pad != 0 {
-			valOff += 4 - pad
-		}
-		if start+valOff+int(wVal)*2 > len(b) {
-			continue
-		}
-		raw := b[start+valOff : start+valOff+int(wVal)*2]
-		u := make([]uint16, wVal)
-		for k := range u {
-			u[k] = binary.LittleEndian.Uint16(raw[k*2:])
-		}
-		s := strings.TrimSpace(strings.Trim(string(utf16.Decode(u)), "\x00"))
-		if s == "" || !strings.ContainsAny(s, "0123456789") {
-			continue
-		}
-		return cleanVer(s)
-	}
-	return ""
-}
-
-func utf16LE(s string) []byte {
-	u := utf16.Encode([]rune(s))
-	b := make([]byte, 2*len(u))
-	for i, c := range u {
-		binary.LittleEndian.PutUint16(b[i*2:], c)
-	}
-	return b
 }
