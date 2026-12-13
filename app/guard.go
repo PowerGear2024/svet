@@ -36,9 +36,6 @@ func runGuard() bool {
 	logPath := filepath.Join(base, "SvetUzhgorod", "crash.log")
 	call(pSetPriorityClass, ^uintptr(0), 0x4000) // сторожу хватит малого: BELOW_NORMAL
 
-	if updGuardRollback(exe) { // новая версия не поднялась — вернули прежнюю и запустили её
-		return true
-	}
 	args := []string{exe, "--child"}
 	if autoStart {
 		args = append(args, "--autostart")
@@ -63,6 +60,14 @@ func runGuard() bool {
 		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
 			fmt.Fprintf(f, "%s сторож: рабочий процесс завершился с кодом 0x%X — перезапуск\n", now.Format(time.RFC3339), uint32(code))
 			f.Close()
+		}
+		// Только что поставленная новая версия не удержалась даже после перезапусков
+		// (включая безопасный режим) — возвращаем прежнюю и запускаем её.
+		// Важно: не на первом же старте, иначе исправное обновление откатится, не успев
+		// запуститься; даём несколько попыток, и updGuardRollback сам проверит, что
+		// обновление ещё не завершилось (pending.json на месте).
+		if len(crashes) >= 3 && updGuardRollback(exe) {
+			return true
 		}
 		if len(crashes) > 5 {
 			return true

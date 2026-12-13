@@ -510,11 +510,11 @@ func updStatus() (sub, btn, id string) {
 	case "ready":
 		sub := trf("Готова %s", p.Version)
 		if auto && p.Mandatory {
-			sub = trf("Готова %s — важное, поставлю сейчас", p.Version)
+			sub = trf("Готова %s — важное, ставлю сейчас", p.Version)
 		} else if auto {
-			sub = trf("Готова %s — поставлю ночью", p.Version)
+			sub = trf("Готова %s — иначе сама ночью", p.Version)
 		}
-		return sub, tr("Обновить"), "upd:now"
+		return sub, tr("Обновить сейчас"), "upd:now"
 	case "latest":
 		return tr("Это последняя версия"), tr("Проверить"), "upd:check"
 	case "error":
