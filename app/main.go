@@ -106,9 +106,10 @@ var (
 	lastDay    string
 	taskbarMsg uintptr
 
-	alertTitle, alertBody string
-	alertColor            col
-	alertUntil            time.Time
+	alertTitle, alertBody   string
+	alertBadges, alertLines []string // бейджи и строки уведомления об обновлении
+	alertColor              col
+	alertUntil              time.Time
 )
 
 // ---------- запуск ----------
@@ -651,6 +652,18 @@ func hidePopup() {
 // showAlert разворачивает само окно виджета в уведомление (тот же якорь, что у меню).
 // Если меню уже открыто — оно плавно меняет высоту и после закрытия вернётся назад.
 func showAlert(color col, glyph rune, title, body string, autoHide time.Duration) {
+	alertBadges, alertLines = nil, nil
+	presentAlert(color, glyph, title, body, autoHide)
+}
+
+// showUpdateNotice — карточка обновления: бейдж «что именно» и строки заметок.
+func showUpdateNotice(n updNote, autoHide time.Duration) {
+	alertBadges = append([]string(nil), n.Badges...)
+	alertLines = append([]string(nil), n.Lines...)
+	presentAlert(cAccent, icRefresh, n.Title, "", autoHide)
+}
+
+func presentAlert(color col, glyph rune, title, body string, autoHide time.Duration) {
 	alertColor, alertGlyph, alertTitle, alertBody = color, glyph, title, body
 	alertUntil = time.Time{}
 	if autoHide > 0 {
