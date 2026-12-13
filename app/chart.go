@@ -79,6 +79,97 @@ func chartRowsN(n int) int {
 	return n
 }
 
+// frect — прямоугольник в логических координатах (те же, что у addHit).
+type frect struct{ X, Y, W, H float64 }
+
+func (r frect) empty() bool { return r.W <= 0 || r.H <= 0 }
+
+func (r frect) overlaps(o frect) bool {
+	if r.empty() || o.empty() {
+		return false
+	}
+	return r.X < o.X+o.W && o.X < r.X+r.W && r.Y < o.Y+o.H && o.Y < r.Y+r.H
+}
+
+const (
+	schedTabY   = 174.0
+	schedTabH   = 26.0
+	schedTabGap = 18.0
+	schedInset  = 28.0
+	schedTogGap = 8.0 // воздух между вкладками и «Шкала | Коло»
+	schedTogH   = 26.0
+	schedBelow  = 12.0 // воздух между переключателем и графиком
+)
+
+// scheduleShowsToggle — «Шкала | Коло» есть на «Сегодня» и «Завтра», на «Неделе» его нет.
+func scheduleShowsToggle(dayTab int) bool { return dayTab != 2 }
+
+func toggleWidth(labelW [2]float64) float64 {
+	seg := 64.0
+	for _, w := range labelW {
+		if w+22 > seg {
+			seg = w + 22
+		}
+	}
+	return seg*2 + 6
+}
+
+func toggleSegments(tog frect) [2]frect {
+	iw := (tog.W - 6) / 2
+	if iw < 1 {
+		iw = 1
+	}
+	return [2]frect{
+		{tog.X + 3, tog.Y, iw, tog.H},
+		{tog.X + 3 + iw, tog.Y, iw, tog.H},
+	}
+}
+
+// scheduleChrome раскладывает вкладки дня и переключатель графика.
+// Вкладки — верхняя строка плашки, «Шкала | Коло» — отдельная строка ниже
+// (только Сегодня/Завтра). Координаты не зависят от DPI: и текст, и зоны кликов
+// живут в логических пикселях, на экран их одинаково умножает scale.
+// contentY — начало графика; его же прибавляет auroraHeight, поэтому плавная
+// высота окна совпадает с тем, что нарисовано.
+func scheduleChrome(W float64, tabW [3]float64, togLabelW [2]float64, showToggle bool) (tabs [3]frect, tog frect, segs [2]frect, contentY float64) {
+	gap := schedTabGap
+	sum := tabW[0] + tabW[1] + tabW[2]
+	if avail := W - 2*schedInset - sum; avail < gap*2 {
+		gap = avail / 2
+	}
+	if gap < 12 { // по 6 px по бокам текста: зоны нажатия соседних вкладок не пересекаются
+		gap = 12
+	}
+	x := schedInset
+	for i := 0; i < 3; i++ {
+		tabs[i] = frect{X: x - 6, Y: schedTabY, W: tabW[i] + 12, H: schedTabH}
+		x += tabW[i] + gap
+	}
+	bottom := schedTabY + schedTabH
+	if showToggle {
+		tw := toggleWidth(togLabelW)
+		maxW := W - 2*schedInset
+		if maxW < 80 {
+			maxW = 80
+		}
+		if tw > maxW {
+			tw = maxW
+		}
+		tog = frect{X: math.Round((W - tw) / 2), Y: bottom + schedTogGap, W: tw, H: schedTogH}
+		segs = toggleSegments(tog)
+		bottom = tog.Y + tog.H
+	}
+	contentY = bottom + schedBelow
+	return
+}
+
+// scheduleContentY — верх графика для текущей вкладки (без измерения текста:
+// строка переключателя либо есть целиком, либо её нет).
+func scheduleContentY() float64 {
+	_, _, _, y := scheduleChrome(popupW, [3]float64{}, [2]float64{}, scheduleShowsToggle(tab))
+	return y
+}
+
 func chartTopH() float64 {
 	if tab == 1 {
 		return 46
@@ -86,13 +177,15 @@ func chartTopH() float64 {
 	return 64
 }
 
-// chartBodyH — высота графика под вкладками (без шапки окна).
+const chartEmptyH = 50.0 // пустой день: одна строка сообщения
+
+// chartBodyH — высота графика под шапкой плашки (вкладки и «Шкала | Коло» сюда не входят).
 func chartBodyH(d mainData) float64 {
 	if tab == 2 {
 		return 178
 	}
 	if d.q == "" || !d.hasDay {
-		return 264 - auY0
+		return chartEmptyH
 	}
 	if chartMode() == "ring" {
 		return chartRing + chartGap + chartSumH
@@ -100,24 +193,23 @@ func chartBodyH(d mainData) float64 {
 	return chartTopH() + chartGap + float64(chartRowsN(len(d.day)))*chartRowH + chartGap + chartSumH
 }
 
-// drawChartToggle — «Шкала | Коло» справа от вкладок.
-func drawChartToggle(c canvas, sk skin, x, y, w float64) {
+// drawChartToggle — «Шкала | Коло» на своей строке. Зоны кликов — segs из scheduleChrome.
+func drawChartToggle(c canvas, sk skin, tog frect, segs [2]frect) {
 	labels := []string{tr("Шкала"), tr("Коло")}
 	ids := []string{"ch:bar", "ch:ring"}
 	cur := "ch:" + chartMode()
-	c.roundA(x, y, w, 26, 13, cBlack, 50)
-	iw := (w - 6) / 2
+	c.roundA(tog.X, tog.Y, tog.W, tog.H, tog.H/2, cBlack, 50)
 	for i, l := range labels {
-		ix := x + 3 + float64(i)*iw
+		r := segs[i]
 		tc := sk.sub
 		if ids[i] == cur {
-			sk.btn(c, ix, y+3, iw, 20, false, true)
+			sk.btn(c, r.X, r.Y+3, r.W, r.H-6, false, true)
 			tc = sk.text
 		} else if hover == ids[i] {
 			tc = sk.text
 		}
-		c.text(l, ix, y, iw, 26, 11, fSemibold, tc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-		addHit(&popHits, c, ix, y, iw, 26, ids[i])
+		c.text(l, r.X, r.Y, r.W, r.H, 11, fSemibold, tc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+		addHit(&popHits, c, r.X, r.Y, r.W, r.H, ids[i])
 	}
 }
 
