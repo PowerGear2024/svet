@@ -17,7 +17,7 @@ const (
 	alertH    = 146.0
 	settingsH = 640.0
 	noticeH   = 180.0 // уведомление внутри того же окна, что и меню
-	appVer    = "2.9"
+	appVer    = "2.11"
 )
 
 const (
@@ -34,7 +34,21 @@ var (
 	dropOpen   bool
 	alertGlyph = icWarning
 	dropX      float64 // правый край кнопки очереди — к нему прижато меню
+	alertBadge string
+	alertActs  []alertAct
 )
+
+type alertAct struct {
+	id, label string
+}
+
+func noticeHeight() float64 {
+	h := noticeH
+	if alertBadge != "" {
+		h += 26
+	}
+	return h
+}
 
 // cityName — название выбранного города.
 func cityName() string {
@@ -299,7 +313,7 @@ func header(c canvas, sk skin, W float64, q string, y, bh float64) float64 {
 
 func popupHeight() float64 {
 	if view == "alert" {
-		return noticeH
+		return noticeHeight()
 	}
 	if view == "settings" || view == "cities" {
 		return settingsHeight()
@@ -323,7 +337,7 @@ func popupHeight() float64 {
 
 func drawPopup(c canvas) {
 	popHits = nil
-	W, H := popupW, popupHeight()
+	W, H := popupWidth(), popupHeight()
 	if popL != nil && popL.vis {
 		H = popL.curH() // высота в середине плавного изменения
 	} else if snapH > 0 {
@@ -433,8 +447,8 @@ func drawDropdown(c canvas, sk skin, q string, W, H float64) {
 
 // ---------- настройки ----------
 
-// settingsContentH — высота всех разделов настроек (3 раздела, 20 строк).
-const settingsContentH = 3*(22+12) + 20*44.0
+// settingsContentH — высота всех разделов настроек (3 раздела, 22 строки).
+const settingsContentH = 3*(22+12) + 22*44.0
 
 // settingsHeight — сколько влезает: не выше settingsH и экрана; остальное прокручивается.
 func settingsHeight() float64 {
@@ -604,7 +618,7 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 	label(r+7*rh, tr("Тихие часы"), tr("С 23:00 до 07:00 — без звука"))
 	toggle(r+7*rh, "sw:quiet", quiet)
 
-	r = section(tr("Система"), 9)
+	r = section(tr("Система"), 11)
 	label(r, tr("Язык"), "")
 	segmented(r, 168, []string{"Рус", "Укр", "Eng"}, []string{"lang:ru", "lang:uk", "lang:en"}, "lang:"+curLang())
 	r += rh
@@ -628,6 +642,10 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 		c.text(tr("Открыть")+" ›", bx, by, bw, 30, 11.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
 		addHit(&popHits, c, x0, r, cw, rh, "usage")
 	}
+	label(r+rh, tr("Модуль тревог"), moduleStatusLine("svetalert"))
+	toggle(r+rh, "sw:alert", alertOn())
+	label(r+2*rh, tr("Модуль сторожа"), moduleStatusLine("svetguard"))
+	toggle(r+2*rh, "sw:guard", guardOn())
 	sub := tr("Обновлено в ") + upd
 	if upd == "" {
 		sub = tr("Нет данных")
@@ -635,20 +653,20 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 	if busy {
 		sub = tr("Обновляю…")
 	}
-	label(r+rh, tr("Обновить график"), sub)
+	label(r+3*rh, tr("Обновить график"), sub)
 	bx := x0 + cw - 14 - 32
-	sk.btn(c, bx, r+rh+(rh-32)/2, 32, 32, hover == "refresh", false)
-	c.glyph(icRefresh, bx, r+rh+(rh-32)/2, 32, 32, 10.5, sk.text)
-	addHit(&popHits, c, x0, r+rh, cw, rh, "refresh")
+	sk.btn(c, bx, r+3*rh+(rh-32)/2, 32, 32, hover == "refresh", false)
+	c.glyph(icRefresh, bx, r+3*rh+(rh-32)/2, 32, 32, 10.5, sk.text)
+	addHit(&popHits, c, x0, r+3*rh, cw, rh, "refresh")
 
-	label(r+2*rh, tr("Обновлять автоматически"), tr("Новые версии ставятся ночью сами"))
-	toggle(r+2*rh, "sw:autoupd", !cfg.NoAutoUpdate)
+	label(r+4*rh, tr("Обновлять автоматически"), tr("Новые версии ставятся ночью сами"))
+	toggle(r+4*rh, "sw:autoupd", !cfg.NoAutoUpdate)
 	{ // обновление программы: состояние и кнопка
 		usub, ubtn, uid := updStatus()
-		label(r+3*rh, tr("Обновление программы"), usub)
+		label(r+5*rh, tr("Обновление программы"), usub)
 		if ubtn != "" {
 			ubw := textW(ubtn, 11.5, fSemibold) + 24
-			ubx, uby := x0+cw-12-ubw, r+3*rh+(rh-30)/2
+			ubx, uby := x0+cw-12-ubw, r+5*rh+(rh-30)/2
 			sk.btn(c, ubx, uby, ubw, 30, hover == uid, false)
 			c.text(ubtn, ubx, uby, ubw, 30, 11.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
 			if uid != "" {
@@ -837,11 +855,37 @@ func drawNotice(c canvas, W, H float64, hits *[]hit) {
 	c.blob(28+shake, 50, 16, 16, alertColor, 110)
 	c.glyph(alertGlyph, 16+shake, 38, 24, 24, 12, alertColor)
 	c.marquee(alertTitle, 46, 38, W-46-16, 24, 13.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
+	bodyY := 62.0
+	if alertBadge != "" {
+		bw := textW(alertBadge, 11, fSemibold) + 16
+		if bw > W-62 {
+			bw = W - 62
+		}
+		c.roundA(46, 64, bw, 20, 10, alertColor, 36)
+		c.text(alertBadge, 46, 64, bw, 20, 11, fSemibold, alertColor, DT_SINGLELINE|DT_VCENTER|DT_CENTER|DT_END_ELLIPSIS)
+		bodyY = 88
+	}
 	body := strings.ReplaceAll(alertBody, " – ", "\u00a0–\u00a0") // диапазон не рвём переносом
-	c.text(body, 46, 62, W-46-16, math.Max(36, H-62-52), 11, fRegular, sk.sub, DT_WORDBREAK|DT_END_ELLIPSIS)
+	c.text(body, 46, bodyY, W-46-16, math.Max(28, H-bodyY-52), 11, fRegular, sk.sub, DT_WORDBREAK|DT_END_ELLIPSIS)
 	bw, bh := 92.0, 32.0
 	bx, by := W-16-bw, H-14-bh
-	if alertAsk { // вопрос: «Да, света нет» / «Нет, это я»
+	if len(alertActs) > 0 {
+		x := W - 16
+		for i := len(alertActs) - 1; i >= 0; i-- {
+			a := alertActs[i]
+			aw := textW(a.label, 12, fSemibold) + 28
+			x -= aw
+			hot := i == len(alertActs)-1
+			sk.btn(c, x, by, aw, bh, hover == a.id, hot)
+			tc := sk.sub
+			if hot {
+				tc = sk.text
+			}
+			c.text(a.label, x, by, aw, bh, 12, fSemibold, tc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+			addHit(hits, c, x, by, aw, bh, a.id)
+			x -= 8
+		}
+	} else if alertAsk { // вопрос: «Да, света нет» / «Нет, это я»
 		yw := 128.0
 		yx := W - 16 - yw
 		sk.btn(c, yx, by, yw, bh, hover == "yes", true)
@@ -877,8 +921,8 @@ func click(hwnd uintptr, id string) {
 				dismissAlert()
 			}
 		case "open":
-			if alertAsk {
-				return // сначала ответьте на вопрос
+			if alertAsk || len(alertActs) > 0 {
+				return
 			}
 			openAlertSchedule()
 		}
@@ -942,6 +986,46 @@ func click(hwnd uintptr, id string) {
 		} else {
 			usageStop()
 		}
+	case id == "sw:alert":
+		on := !alertOn()
+		save(func() { cfg.AlertOn = on })
+		if on {
+			moduleKick("svetalert")
+		} else {
+			alertStop()
+			if tab == 3 {
+				switchTab(0)
+			}
+		}
+	case id == "sw:guard":
+		on := !guardOn()
+		save(func() { cfg.GuardOn = on })
+		if on {
+			moduleKick("svetguard")
+		} else {
+			guardStop()
+			if tab == 4 {
+				switchTab(0)
+			}
+		}
+	case id == "gd:known" || strings.HasPrefix(id, "gd:known:"):
+		mac := guardPend
+		if strings.HasPrefix(id, "gd:known:") {
+			mac = strings.TrimPrefix(id, "gd:known:")
+		}
+		guardMark(mac, true)
+		if view == "alert" {
+			dismissAlert()
+		}
+	case id == "gd:hide" || strings.HasPrefix(id, "gd:hide:"):
+		mac := guardPend
+		if strings.HasPrefix(id, "gd:hide:") {
+			mac = strings.TrimPrefix(id, "gd:hide:")
+		}
+		guardMark(mac, false)
+		if view == "alert" {
+			dismissAlert()
+		}
 	case id == "sw:charge":
 		save(func() { cfg.ChargeRemind = !cfg.ChargeRemind })
 	case id == "sw:quiet":
@@ -972,12 +1056,10 @@ func click(hwnd uintptr, id string) {
 		save(func() { cfg.ChargePct, _ = strconv.Atoi(id[3:]) })
 	case id == "ch:bar" || id == "ch:ring":
 		setChart(id[3:])
-	case id == "tab0":
-		switchTab(0)
-	case id == "tab1":
-		switchTab(1)
-	case id == "tab2":
-		switchTab(2)
+	case strings.HasPrefix(id, "tab"):
+		if n, err := strconv.Atoi(strings.TrimPrefix(id, "tab")); err == nil {
+			switchTab(n)
+		}
 	case id == "refresh":
 		fetch()
 	case strings.HasPrefix(id, "city:"):
@@ -1079,10 +1161,10 @@ func key(vk uintptr) {
 	case view != "main":
 		return
 	case vk == 0x27 || vk == 0x09: // → Tab
-		switchTab((tab + 1) % 3)
+		cycleTab(1)
 		dropOpen = false
 	case vk == 0x25: // ←
-		switchTab((tab + 2) % 3)
+		cycleTab(-1)
 		dropOpen = false
 	case vk == 0x51: // Q — меню очереди
 		toggleDrop()
@@ -1169,6 +1251,8 @@ func dismissAlert() {
 	back := alertBack
 	alertBack = ""
 	alertAsk = false
+	alertBadge = ""
+	alertActs = nil
 	alertUntil = time.Time{}
 	if popL == nil || !popL.shown {
 		if back != "" {
@@ -1191,6 +1275,8 @@ func dismissAlert() {
 func openAlertSchedule() {
 	alertBack = ""
 	alertAsk = false
+	alertBadge = ""
+	alertActs = nil
 	alertUntil = time.Time{}
 	view = "main"
 	if popL != nil && popL.vis {

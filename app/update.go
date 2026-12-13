@@ -56,6 +56,8 @@ type updPayload struct {
 	DLLURL  string `json:"dll_url,omitempty"`
 	DLLSHA  string `json:"dll_sha256,omitempty"`
 	DLLSize int64  `json:"dll_size,omitempty"`
+	// Модули качаются по отдельности. Старые клиенты поле не знают и пропускают.
+	Modules map[string]updModule `json:"modules,omitempty"`
 }
 
 // updPending — запись о только что поставленной версии (для отката и «Обновлено до»).
@@ -80,6 +82,9 @@ var (
 	updDllReady bool   // скачана и проверена новая библиотека (отдельно от exe)
 	updDllBody  []byte // её содержимое
 	updDllSHA   string // её SHA-256 (из подписанного манифеста)
+	updDllFrom  string
+	updDllTo    string
+	updDllNotes map[string]string
 )
 
 // updSource — откуда брать latest.json и exe: GitHub или (для проверки) локальная папка.
@@ -204,6 +209,10 @@ func updCheck() {
 			updSet("error", err.Error())
 			return
 		}
+		manMu.Lock()
+		manPay, manAt = p, time.Now()
+		manMu.Unlock()
+		updStageExtras(p)
 		if err := updCheckDLL(p); err != nil && !verNewer(p.Version, appVer) {
 			updSet("error", err.Error()) // exe тот же, а библиотеку скачать не вышло
 			return
@@ -273,13 +282,14 @@ func dllNeedsUpdate(manifestSHA, installedSHA string) bool {
 // этому подписанному хешу. exe при этом не трогаем. Первую установку (DLL ещё нет)
 // делает usageStart по встроенному хешу — здесь только обновление уже стоящей.
 func updCheckDLL(p updPayload) error {
-	if !dllNeedsUpdate(p.DLLSHA, curDLLHash()) {
+	m, ok := p.mod("svetstat")
+	if !ok || !dllNeedsUpdate(m.SHA256, curDLLHash()) {
 		return nil
 	}
-	url := p.DLLURL
+	url := m.URL
 	if d := os.Getenv("SVET_UPDATE_DIR"); d != "" {
 		url = filepath.Join(d, "svetstat.dll")
-	} else if !strings.HasPrefix(url, "https://github.com/"+updRepo+"/releases/download/") {
+	} else if !moduleURLAllowed(url, m.Filename) {
 		return fmt.Errorf("чужая ссылка на библиотеку")
 	}
 	body, err := updFetch(url)
@@ -288,12 +298,13 @@ func updCheckDLL(p updPayload) error {
 		return fmt.Errorf("%s", tr("не удалось скачать"))
 	}
 	sum := sha256.Sum256(body)
-	if !strings.EqualFold(hex.EncodeToString(sum[:]), p.DLLSHA) || (p.DLLSize > 0 && int64(len(body)) != p.DLLSize) {
+	if !strings.EqualFold(hex.EncodeToString(sum[:]), m.SHA256) || (m.Size > 0 && int64(len(body)) != m.Size) {
 		logLine("svetstat.dll не совпала с подписью")
 		return fmt.Errorf("файл библиотеки повреждён или подменён")
 	}
 	updMu.Lock()
-	updDllReady, updDllBody, updDllSHA = true, body, strings.ToLower(p.DLLSHA)
+	updDllReady, updDllBody, updDllSHA = true, body, strings.ToLower(m.SHA256)
+	updDllFrom, updDllTo, updDllNotes = modLocalVer("svetstat"), m.Version, m.Notes
 	updMu.Unlock()
 	return nil
 }
@@ -303,16 +314,20 @@ func updCheckDLL(p updPayload) error {
 func updApplyDLL() {
 	updMu.Lock()
 	body, sha := updDllBody, updDllSHA
+	from, to, notes := updDllFrom, updDllTo, updDllNotes
 	updDllReady, updDllBody = false, nil
 	updMu.Unlock()
 	if len(body) == 0 {
 		return
 	}
 	dllApprove(sha) // доверять новому хешу (он из подписанного манифеста)
+	dllApproveFile("svetstat.dll", sha)
+	title, text, badge := formatUpdateNotice("Модуль статистики обновлён", from, to, notes)
 	if usageOn() && usageMod != 0 {
 		if usageReload(body) {
+			modRemember("svetstat", to, sha)
 			logLine("библиотека статистики обновлена (" + sha[:8] + ")")
-			showAlert(cAccent, icRefresh, tr("Модуль статистики обновлён"), "", 20*time.Second)
+			showUpdateNotice(title, text, badge)
 		} else {
 			logLine("не удалось обновить библиотеку статистики: " + usageErr)
 		}
@@ -321,7 +336,9 @@ func updApplyDLL() {
 	p := filepath.Join(cfgDir, "svetstat.dll") // статистика выключена — обновим файл на диске
 	tmp := p + ".new"
 	if os.WriteFile(tmp, body, 0644) == nil && os.Rename(tmp, p) == nil {
+		modRemember("svetstat", to, sha)
 		logLine("библиотека статистики обновлена на диске (" + sha[:8] + ")")
+		showUpdateNotice(title, text, badge)
 	} else {
 		os.Remove(tmp)
 	}
@@ -398,6 +415,7 @@ func updTick(now time.Time) {
 		updNext = now.Add(6 * time.Hour)
 		updCheck()
 	}
+	modulesTick(now)
 	updMu.Lock()
 	st, p, applyAt := updState, updPay, updApplyAt
 	updMu.Unlock()

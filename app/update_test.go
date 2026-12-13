@@ -40,23 +40,25 @@ func TestDLLNeedsUpdate(t *testing.T) {
 	}
 }
 
-func TestVersionsAre29(t *testing.T) {
-	if appVer != "2.9" {
+func TestVersionsAre211(t *testing.T) {
+	if appVer != "2.11" {
 		t.Fatal("app", appVer)
 	}
-	b, err := os.ReadFile("svetstat/svetstat.rc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := string(b)
-	for _, want := range []string{
-		"FILEVERSION 2,9,0,0",
-		"PRODUCTVERSION 2,9,0,0",
-		`VALUE "FileVersion", "2.9"`,
-		`VALUE "ProductVersion", "2.9"`,
-	} {
-		if !strings.Contains(s, want) {
-			t.Errorf("в svetstat.rc нет %s", want)
+	for _, rc := range []string{"svetalert/svetalert.rc", "svetguard/svetguard.rc"} {
+		b, err := os.ReadFile(rc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(b)
+		for _, want := range []string{
+			"FILEVERSION 1,0,0,0",
+			"PRODUCTVERSION 1,0,0,0",
+			`VALUE "FileVersion", "1.0.0"`,
+			`VALUE "ProductVersion", "1.0.0"`,
+		} {
+			if !strings.Contains(s, want) {
+				t.Errorf("%s: нет %s", rc, want)
+			}
 		}
 	}
 }

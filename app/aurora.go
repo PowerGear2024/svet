@@ -151,42 +151,7 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 	// при смене вкладки окно плавно меняет высоту — плашка едет вместе с ним
 	end := auroraEnd(d) + H - auroraHeight(d)
 	sk.card(c, 16, 166, W-32, end-166+8, 14)
-	tabs := []string{tr("Сегодня"), tr("Завтра"), tr("Неделя")}
-	const togW = 116.0
-	togX := W - 28 - togW
-	var tX, tW [3]float64
-	sumW := 0.0
-	for i, l := range tabs {
-		tW[i] = textW(l, 12, fSemibold)
-		sumW += tW[i]
-	}
-	gap := 16.0
-	if avail := togX - 12 - 28 - sumW; avail < gap*2 {
-		gap = math.Max(8, avail/2)
-	}
-	tx := 28.0
-	for i := range tabs {
-		tX[i] = tx
-		tx += tW[i] + gap
-	}
-	drawChartToggle(c, sk, togX, 174, togW)
-	// подчёркивание переезжает к выбранной вкладке
-	up := animP(tabT0, 260*time.Millisecond)
-	ux := tX[tabOld] + (tX[tab]-tX[tabOld])*up
-	uw := tW[tabOld] + (tW[tab]-tW[tabOld])*up
-	c.blob(ux+uw/2, 201, uw/2+6, 5, P[0], 140)
-	c.pill(ux, 199, uw, 2, P[0])
-	for i, l := range tabs {
-		id := "tab" + string(rune('0'+i))
-		tc := col(0x8C93A6)
-		if tab == i {
-			tc = mix(tc, cWhite, up)
-		} else if hover == id {
-			tc = sk.sub
-		}
-		c.text(l, tX[i], 177, tW[i]+4, 20, 12, fSemibold, tc, DT_SINGLELINE|DT_VCENTER)
-		addHit(&popHits, c, tX[i]-6, 170, tW[i]+12, 34, id)
-	}
+	toggleOnRow := drawMainTabs(c, sk, W)
 
 	x0, xw := 30.0, W-60
 	msg := func(y float64, t string, ok bool) {
@@ -201,6 +166,10 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 	c.clip(17, 207, W-34, end+8-1-207)
 	y := auY0
 	switch {
+	case tab == 3:
+		drawAlertTab(c, sk, x0, y, xw)
+	case tab == 4:
+		drawGuardTab(c, sk, x0, y, xw)
 	case tab == 2:
 		drawStats(c, sk, P, x0, xw, y, now)
 	case d.q == "" || !d.hasDay:
@@ -222,7 +191,16 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 	// откуда данные (и когда облэнерго последний раз меняло этот день)
 	src := trSrc(d.src)
 	srcCol := sk.dim
+	srcW := W - 44
+	if !toggleOnRow && tab < 2 {
+		drawChartToggle(c, sk, W-16-116, end+8, 116)
+		srcW = W - 44 - 124
+	}
 	switch {
+	case tab == 3:
+		src = alertSourceLine()
+	case tab == 4:
+		src = tr("Сторож следит только на этом компьютере")
 	case tab == 2:
 		src = tr("По графику облэнерго, очередь ") + d.q
 		if curCity() == "kyiv" {
@@ -247,7 +225,7 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 			src, srcCol = tr("⚠ Весь день без света у всех очередей? Проверьте на сайте"), cAmber
 		}
 	}
-	c.marquee(src, 22, end+14, W-44, 18, 10, fRegular, srcCol, DT_SINGLELINE|DT_VCENTER)
+	c.marquee(src, 22, end+14, srcW, 18, 10, fRegular, srcCol, DT_SINGLELINE|DT_VCENTER)
 }
 
 // shortAt — «18:00» или «завтра 18:00».

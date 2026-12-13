@@ -38,6 +38,17 @@ type Payload struct {
 	DLLURL    string            `json:"dll_url,omitempty"`
 	DLLSHA    string            `json:"dll_sha256,omitempty"`
 	DLLSize   int64             `json:"dll_size,omitempty"`
+	Modules   map[string]Module `json:"modules,omitempty"`
+}
+
+// Module — одна DLL в манифесте. Старые клиенты смотрят только dll_* (это svetstat).
+type Module struct {
+	Filename string            `json:"filename"`
+	Version  string            `json:"version"`
+	SHA256   string            `json:"sha256"`
+	URL      string            `json:"url"`
+	Size     int64             `json:"size,omitempty"`
+	Notes    map[string]string `json:"notes,omitempty"`
 }
 
 func keyPath() string {
@@ -79,7 +90,9 @@ func main() {
 		mand := fs.Bool("mandatory", false, "важное обновление — ставить сразу")
 		ru, uk, en := fs.String("ru", "", "что нового (рус)"), fs.String("uk", "", "що нового (укр)"), fs.String("en", "", "what's new")
 		tag := fs.String("tag", "", "тег релиза (по умолчанию v<версия>); для отдельного обновления DLL")
-		dllPath := fs.String("dll", "svetstat.dll", "путь к svetstat.dll")
+		dllPath := fs.String("dll", "", "путь к svetstat.dll (пусто — найти рядом)")
+		alertPath := fs.String("alert", "", "путь к svetalert.dll")
+		guardPath := fs.String("guard", "", "путь к svetguard.dll")
 		fs.Parse(os.Args[2:])
 		if fs.NArg() != 1 || *repo == "" {
 			die("нужно: sign -repo владелец/репозиторий [флаги] Свет.exe")
@@ -101,22 +114,56 @@ func main() {
 		if err != nil {
 			die("%v", err)
 		}
-		dllBody, err := os.ReadFile(*dllPath)
-		if err != nil {
-			die("нет svetstat.dll (%s): %v", *dllPath, err)
-		}
 		t := *tag
 		if t == "" {
 			t = "v" + ver
 		}
+		notes := map[string]string{"ru": *ru, "uk": *uk, "en": *en}
+		want := []struct{ id, flag, file string }{
+			{"svetstat", *dllPath, "svetstat.dll"},
+			{"svetalert", *alertPath, "svetalert.dll"},
+			{"svetguard", *guardPath, "svetguard.dll"},
+		}
+		found := map[string][]byte{}
+		for _, w := range want {
+			p := locateDLL(w.file, w.flag, exe)
+			if p == "" {
+				if w.id == "svetstat" {
+					die("нет svetstat.dll — положите рядом с exe или укажите -dll")
+				}
+				continue
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				die("%s: %v", w.file, err)
+			}
+			found[w.id] = b
+		}
 		sum := sha256.Sum256(body)
-		dsum := sha256.Sum256(dllBody)
 		p := Payload{
 			Version: ver, Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:]), Mandatory: *mand,
-			URL:     fmt.Sprintf("https://github.com/%s/releases/download/%s/Svet.exe", *repo, t),
-			DLLURL:  fmt.Sprintf("https://github.com/%s/releases/download/%s/svetstat.dll", *repo, t),
-			DLLSHA:  hex.EncodeToString(dsum[:]), DLLSize: int64(len(dllBody)),
-			Notes: map[string]string{"ru": *ru, "uk": *uk, "en": *en},
+			URL:   fmt.Sprintf("https://github.com/%s/releases/download/%s/Svet.exe", *repo, t),
+			Notes: notes, Modules: map[string]Module{},
+		}
+		if b, ok := found["svetstat"]; ok {
+			dsum := sha256.Sum256(b)
+			p.DLLURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/svetstat.dll", *repo, t)
+			p.DLLSHA = hex.EncodeToString(dsum[:])
+			p.DLLSize = int64(len(b))
+		}
+		var names []string
+		for _, w := range want {
+			b, ok := found[w.id]
+			if !ok {
+				continue
+			}
+			dsum := sha256.Sum256(b)
+			p.Modules[w.id] = Module{
+				Filename: w.file, Version: rcVersion(w.file, filepath.Dir(exe)), SHA256: hex.EncodeToString(dsum[:]),
+				URL:  fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", *repo, t, w.file),
+				Size: int64(len(b)), Notes: notes,
+			}
+			names = append(names, w.file)
 		}
 		pj, _ := json.Marshal(p)
 		sig := ed25519.Sign(ed25519.PrivateKey(priv), pj)
@@ -128,13 +175,21 @@ func main() {
 		if err := os.WriteFile(filepath.Join("dist", "Svet.exe"), body, 0644); err != nil {
 			die("%v", err)
 		}
-		os.WriteFile(filepath.Join("dist", "svetstat.dll"), dllBody, 0644)
+		for id, b := range found {
+			name := id + ".dll"
+			if err := os.WriteFile(filepath.Join("dist", name), b, 0644); err != nil {
+				die("%v", err)
+			}
+			if !bytes.Equal(b, mustRead(filepath.Join("dist", name))) {
+				die("dist/%s записался не так", name)
+			}
+		}
 		os.WriteFile(filepath.Join("dist", "latest.json"), lj, 0644)
-		if !bytes.Equal(body, mustRead(filepath.Join("dist", "Svet.exe"))) || !bytes.Equal(dllBody, mustRead(filepath.Join("dist", "svetstat.dll"))) {
+		if !bytes.Equal(body, mustRead(filepath.Join("dist", "Svet.exe"))) {
 			die("dist записался не так")
 		}
-		fmt.Printf("готово: версия %s, тег %s, exe %d Б sha %s, dll %d Б sha %s\n", ver, t, len(body), p.SHA256[:16], len(dllBody), p.DLLSHA[:16])
-		fmt.Printf("выложить: gh release create %s dist\\Svet.exe dist\\svetstat.dll dist\\latest.json --repo %s --title \"Свет %s\" --notes %q\n", t, *repo, ver, *ru)
+		fmt.Printf("готово: версия %s, тег %s, exe %d Б sha %s, модули %s\n", ver, t, len(body), p.SHA256[:16], strings.Join(names, ", "))
+		fmt.Printf("выложить: gh release create %s dist\\Svet.exe dist\\svetstat.dll dist\\svetalert.dll dist\\svetguard.dll dist\\latest.json --repo %s --title \"Свет %s\" --notes %q\n", t, *repo, ver, *ru)
 	default:
 		die("команды: keygen | sign")
 	}
@@ -143,4 +198,45 @@ func main() {
 func mustRead(p string) []byte {
 	b, _ := os.ReadFile(p)
 	return b
+}
+
+func locateDLL(name, explicit, exe string) string {
+	if explicit != "" {
+		if st, err := os.Stat(explicit); err == nil && !st.IsDir() {
+			return explicit
+		}
+		return ""
+	}
+	dir := filepath.Dir(exe)
+	for _, p := range []string{name, filepath.Join(dir, name), filepath.Join("dist", name)} {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+func rcVersion(dllName, exeDir string) string {
+	base := strings.TrimSuffix(dllName, ".dll")
+	cands := []string{
+		filepath.Join(base, base+".rc"),
+		filepath.Join(exeDir, base+".rc"),
+		filepath.Join(exeDir, base, base+".rc"),
+		base + ".rc",
+	}
+	for _, p := range cands {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		s := string(b)
+		const key = `VALUE "FileVersion", "`
+		if i := strings.Index(s, key); i >= 0 {
+			rest := s[i+len(key):]
+			if j := strings.Index(rest, `"`); j > 0 {
+				return rest[:j]
+			}
+		}
+	}
+	return "1.0.0"
 }

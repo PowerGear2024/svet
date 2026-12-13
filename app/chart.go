@@ -88,6 +88,12 @@ func chartTopH() float64 {
 
 // chartBodyH — высота графика под вкладками (без шапки окна).
 func chartBodyH(d mainData) float64 {
+	switch tab {
+	case 3:
+		return alertBodyH()
+	case 4:
+		return guardBodyH()
+	}
 	if tab == 2 {
 		return 178
 	}
