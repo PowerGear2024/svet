@@ -341,6 +341,8 @@ func fetchSched(city string, now time.Time) (*Sched, error) {
 		s, err = fetchKharkiv(now)
 	case "kyiv":
 		s, err = fetchKyiv(now)
+	case "krop":
+		s, err = fetchKrop(now)
 	default:
 		s, err = fetchUzh(now)
 	}

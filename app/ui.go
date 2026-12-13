@@ -36,10 +36,10 @@ var (
 )
 
 // cities — города в порядке показа.
-var cities = []string{"uzh", "kharkiv", "kyiv"}
+var cities = []string{"uzh", "kharkiv", "kyiv", "krop"}
 
 func cityID(c string) string {
-	if c == "kharkiv" || c == "kyiv" {
+	if c == "kharkiv" || c == "kyiv" || c == "krop" {
 		return c
 	}
 	return "uzh"
@@ -405,7 +405,7 @@ func drawDropdown(c canvas, sk skin, q string, W, H float64) {
 		} else if hover == "city:"+id {
 			tc = sk.text
 		}
-		c.text(cityLabel(id), bx, cy, cwid, 30, 11.5, fSemibold, tc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+		c.marquee(cityLabel(id), bx+2, cy, cwid-4, 30, 11, fSemibold, tc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
 		addHit(&popHits, c, bx, cy, cwid, 30, "city:"+id)
 	}
 	if len(qs) > 12 {
@@ -569,8 +569,25 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 		addHit(&popHits, c, x0, r, cw, rh, "plname")
 	}
 	r += rh
-	label(r, tr("Город"), "")
-	segmented(r, 228, []string{tr("Ужгород"), tr("Харьков"), tr("Киев")}, []string{"city:uzh", "city:kharkiv", "city:kyiv"}, "city:"+th)
+	{ // город — на всю ширину строки, чтобы все названия помещались
+		labels := []string{tr("Ужгород"), tr("Харьков"), tr("Киев"), tr("Кропивницкий")}
+		ids := []string{"city:uzh", "city:kharkiv", "city:kyiv", "city:krop"}
+		sx, sy, sh, sw := x0, r+(rh-30)/2, 30.0, cw
+		c.roundA(sx, sy, sw, sh, 15, cBlack, 46)
+		iw := (sw - 6) / float64(len(labels))
+		for i, l := range labels {
+			ix := sx + 3 + float64(i)*iw
+			tc := sk.sub
+			if ids[i] == "city:"+th {
+				sk.btn(c, ix, sy+3, iw, sh-6, false, true)
+				tc = sk.text
+			} else if hover == ids[i] {
+				tc = sk.text
+			}
+			c.marquee(l, ix+1, sy, iw-2, sh, 11.5, fSemibold, tc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+			addHit(&popHits, c, ix, sy, iw, sh, ids[i])
+		}
+	}
 
 	r = section(tr("Уведомления"), 8)
 	label(r, tr("Предупреждать об отключении"), tr("Окно со звуком заранее"))

@@ -280,6 +280,8 @@ func cityLabel(c string) string {
 		return tr("Харьков")
 	case "kyiv":
 		return tr("Киев")
+	case "krop":
+		return tr("Кропивницкий")
 	}
 	return tr("Ужгород")
 }

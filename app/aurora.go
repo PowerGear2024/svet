@@ -300,6 +300,9 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 		if curCity() == "kyiv" {
 			src = tr("По графику YASNO, группа ") + d.q
 		}
+		if curCity() == "krop" {
+			src = tr("По графику облэнерго, очередь ") + d.q
+		}
 	case d.q == "" && curCity() == "kyiv":
 		src = tr("Группа — по адресу на yasno.ua")
 	case d.q == "":
