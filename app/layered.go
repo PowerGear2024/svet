@@ -293,6 +293,9 @@ func (l *lwin) step(now time.Time) bool {
 		if l == popL && view == "alert" {
 			view, alertBack, alertAsk = "main", "", false
 		}
+		if l == popL {
+			popupHidden()
+		}
 		return false
 	}
 	l.fade()
@@ -313,7 +316,7 @@ func animTick() {
 	now := time.Now()
 	miniYield()
 	busy := false
-	for _, l := range []*lwin{popL, alertL, miniL, watchL} {
+	for _, l := range []*lwin{popL, alertL, miniL} {
 		if l == nil {
 			continue
 		}
@@ -355,10 +358,6 @@ func redraw(h uintptr) {
 		alertL.render()
 	case miniHwnd:
 		miniL.render()
-	case watchHwnd:
-		if watchL != nil {
-			watchL.render()
-		}
 	}
 }
 

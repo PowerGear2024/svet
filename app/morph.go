@@ -29,12 +29,34 @@ func canMorph() bool {
 }
 
 // openFromMini — щелчок по виджету: он вырастает в окошко.
-func openFromMini() {
+func openFromMini() { growPopup(true) }
+
+// growPopup раскрывает виджет в попап. reset — обычный график;
+// false — вид уже выбран (монитор), showPopup его не сбрасывает.
+func growPopup(reset bool) {
 	if !canMorph() {
-		showPopup()
+		if reset {
+			showPopup()
+			return
+		}
+		hover = ""
+		refreshMotion()
+		if popL != nil {
+			popL.show()
+			call(pSetForegroundWindow, popHwnd)
+		}
 		return
 	}
-	showPopup()
+	if reset {
+		showPopup()
+	} else {
+		hover = ""
+		dropOpen = false
+		placesOpen, rmArm = false, -1
+		refreshMotion()
+		popL.show()
+		call(pSetForegroundWindow, popHwnd)
+	}
 	popL.a, popL.from = 1, 1 // прозрачность не анимируем — рамка растёт из виджета
 	if !morph.on {
 		morph.p = 0
@@ -81,6 +103,7 @@ func morphStep(now time.Time) bool {
 		if view == "alert" { // уведомление досмотрело свёртку — следующее открытие снова меню
 			view, alertBack, alertAsk = "main", "", false
 		}
+		popupHidden()
 		call(pShowWindow, popL.hwnd, SW_HIDE)
 		miniL.layout()
 		miniL.shown, miniL.vis, miniL.a, miniL.from = true, true, 1, 1
