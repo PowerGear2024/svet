@@ -298,6 +298,7 @@ func tick() {
 
 	checkWarn(now)
 	checkPower(now)
+	procSample(now)
 	trayUpdate(false)
 	if popL.shown {
 		popL.relayout()
