@@ -16,7 +16,8 @@ const (
 	alertW    = 344.0
 	alertH    = 146.0
 	settingsH = 640.0
-	appVer    = "2.8"
+	noticeH   = 180.0 // уведомление внутри того же окна, что и меню
+	appVer    = "2.9"
 )
 
 const (
@@ -34,16 +35,6 @@ var (
 	alertGlyph = icWarning
 	dropX      float64 // правый край кнопки очереди — к нему прижато меню
 )
-
-// cities — города в порядке показа.
-var cities = []string{"uzh", "kharkiv", "kyiv", "krop"}
-
-func cityID(c string) string {
-	if c == "kharkiv" || c == "kyiv" || c == "krop" {
-		return c
-	}
-	return "uzh"
-}
 
 // cityName — название выбранного города.
 func cityName() string {
@@ -217,16 +208,16 @@ func gather(now time.Time) mainData {
 			d.changed = dd.Changed[q]
 			d.odd = dd.Odd
 			if q != "" {
-				d.day, d.hasDay = dd.Q[q], true
-				if tab == 0 { // прошедшие отключения не показываем
+				d.day, d.hasDay = mergeIv(append([]Interval(nil), dd.Q[q]...)), true
+				if tab == 0 { // для подписи «больше отключений нет», шкала показывает сутки целиком
 					nm := now.Hour()*60 + now.Minute()
-					var left []Interval
+					left := 0
 					for _, iv := range d.day {
 						if iv.B > nm {
-							left = append(left, iv)
+							left++
 						}
 					}
-					d.day, d.past = left, len(left) < len(dd.Q[q])
+					d.past = left == 0 && len(d.day) > 0
 				}
 			}
 		}
@@ -307,7 +298,10 @@ func header(c canvas, sk skin, W float64, q string, y, bh float64) float64 {
 // ---------- главный экран ----------
 
 func popupHeight() float64 {
-	if view == "settings" {
+	if view == "alert" {
+		return noticeH
+	}
+	if view == "settings" || view == "cities" {
 		return settingsHeight()
 	}
 	if view == "stats" {
@@ -337,6 +331,14 @@ func drawPopup(c canvas) {
 	}
 	sk := curSkin()
 	sk.panel(c, W, H, 24)
+	if view == "alert" {
+		drawNotice(c, W, H, &popHits)
+		return
+	}
+	if view == "cities" {
+		drawCities(c, sk, W, H)
+		return
+	}
 	if view == "settings" {
 		drawSettings(c, sk, W, H)
 		return
@@ -393,21 +395,13 @@ func drawDropdown(c canvas, sk skin, q string, W, H float64) {
 	popHits = nil                                  // пока меню открыто, активны только его пункты
 	sk.menu(c, x, y, w, h)
 	c.text(tr("Город и очередь"), x+14, y+8, w-28, 22, 10.5, fSemibold, sk.dim, DT_SINGLELINE|DT_VCENTER)
-	// город — прямо здесь: новый адрес может быть в другом городе
-	cx, cy, cwid := x+9, y+34, (w-18)/float64(len(cities))
-	c.roundA(cx, cy, w-18, 30, 15, cBlack, 46)
-	for i, id := range cities {
-		bx := cx + float64(i)*cwid
-		tc := sk.sub
-		if id == city {
-			sk.btn(c, bx+3, cy+3, cwid-6, 24, false, true)
-			tc = sk.text
-		} else if hover == "city:"+id {
-			tc = sk.text
-		}
-		c.marquee(cityLabel(id), bx+2, cy, cwid-4, 30, 11, fSemibold, tc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-		addHit(&popHits, c, bx, cy, cwid, 30, "city:"+id)
-	}
+	// город — одна кнопка: полный список открывается отдельным экраном
+	cx, cy := x+9, y+34.0
+	cw := w - 18
+	sk.btn(c, cx, cy, cw, 30, hover == "citypick", false)
+	c.marquee(cityLabel(city), cx+12, cy, cw-36, 30, 11.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
+	c.glyph(icChevron, cx+cw-26, cy, 18, 30, 8, sk.sub)
+	addHit(&popHits, c, cx, cy, cw, 30, "citypick")
 	if len(qs) > 12 {
 		c.text(tr("Группа — по адресу на yasno.ua"), x+14, y+34+34, w-28, 16, 9, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 	}
@@ -439,8 +433,8 @@ func drawDropdown(c canvas, sk skin, q string, W, H float64) {
 
 // ---------- настройки ----------
 
-// settingsContentH — высота всех разделов настроек (3 раздела, 14 строк).
-const settingsContentH = 3*(22+12) + 19*44.0
+// settingsContentH — высота всех разделов настроек (3 раздела, 20 строк).
+const settingsContentH = 3*(22+12) + 20*44.0
 
 // settingsHeight — сколько влезает: не выше settingsH и экрана; остальное прокручивается.
 func settingsHeight() float64 {
@@ -452,6 +446,11 @@ func settingsHeight() float64 {
 var (
 	setScroll, setScrollT float64 // прокрутка настроек: текущая (плавная) и цель
 	setScrollAt           time.Time
+
+	cityFrom                string // куда вернуться из выбора города: settings | main
+	cityQuery               string // строка поиска
+	cityScroll, cityScrollT float64
+	cityScrollAt            time.Time
 )
 
 // scrollSettings — колесо мыши или стрелки.
@@ -558,7 +557,7 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 		}
 	}
 
-	r := section(tr("Адрес"), 2)
+	r := section(tr("Адрес"), 3)
 	label(r, tr("Название"), "")
 	{ // кнопка-название: щелчок — следующее название из списка
 		nm := placeName() + "  ↻"
@@ -569,25 +568,23 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 		addHit(&popHits, c, x0, r, cw, rh, "plname")
 	}
 	r += rh
-	{ // город — на всю ширину строки, чтобы все названия помещались
-		labels := []string{tr("Ужгород"), tr("Харьков"), tr("Киев"), tr("Кропивницкий")}
-		ids := []string{"city:uzh", "city:kharkiv", "city:kyiv", "city:krop"}
-		sx, sy, sh, sw := x0, r+(rh-30)/2, 30.0, cw
-		c.roundA(sx, sy, sw, sh, 15, cBlack, 46)
-		iw := (sw - 6) / float64(len(labels))
-		for i, l := range labels {
-			ix := sx + 3 + float64(i)*iw
-			tc := sk.sub
-			if ids[i] == "city:"+th {
-				sk.btn(c, ix, sy+3, iw, sh-6, false, true)
-				tc = sk.text
-			} else if hover == ids[i] {
-				tc = sk.text
-			}
-			c.marquee(l, ix+1, sy, iw-2, sh, 11.5, fSemibold, tc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-			addHit(&popHits, c, ix, sy, iw, sh, ids[i])
+	{ // город — строка как «Название»: область слева, выбранный город таблеткой справа
+		nm := cityLabel(th)
+		bw := math.Min(textW(nm, 11.5, fSemibold)+36, cw-130)
+		if bw < 72 {
+			bw = 72
 		}
+		c.text(tr("Город"), x0+14, r+5, cw-bw-28, 18, 12, fRegular, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+		c.marquee(cityOblast(th), x0+14, r+22, cw-bw-28, 16, 10.5, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
+		bx, by := x0+cw-12-bw, r+(rh-30)/2
+		sk.btn(c, bx, by, bw, 30, hover == "citypick", false)
+		c.text(nm, bx+8, by, bw-28, 30, 11.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+		c.glyph(icChevron, bx+bw-22, by, 16, 30, 8, sk.sub)
+		addHit(&popHits, c, x0, r, cw, rh, "citypick")
 	}
+	r += rh
+	c.marquee(tr("Отображение графика"), x0+14, r, cw-168, rh, 12, fRegular, sk.text, DT_SINGLELINE|DT_VCENTER)
+	segmented(r, 148, []string{tr("Шкала"), tr("Коло")}, []string{"ch:bar", "ch:ring"}, "ch:"+chartMode())
 
 	r = section(tr("Уведомления"), 8)
 	label(r, tr("Предупреждать об отключении"), tr("Окно со звуком заранее"))
@@ -691,11 +688,136 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 	}
 }
 
+// ---------- выбор города ----------
+
+const cityRowH = 52.0
+
+func scrollCities(d float64) {
+	cityScrollT += d
+	startAnim()
+}
+
+func openCities() {
+	if view != "cities" {
+		cityFrom = view
+	}
+	if cityFrom == "" || cityFrom == "cities" || cityFrom == "alert" {
+		cityFrom = "settings"
+	}
+	cityQuery = ""
+	cityScroll, cityScrollT = 0, 0
+	view = "cities"
+	dropOpen, placesOpen = false, false
+}
+
+func closeCities() {
+	if cityFrom == "" {
+		cityFrom = "settings"
+	}
+	view = cityFrom
+	cityQuery = ""
+	cityScroll, cityScrollT = 0, 0
+}
+
+// drawCities — экран «Выбор города»: поиск и список областей в том же окне, что и настройки.
+func drawCities(c canvas, sk skin, W, H float64) {
+	mu.Lock()
+	cur := cityID(cfg.City)
+	mu.Unlock()
+	list := filteredCities(cityQuery)
+
+	sk.btn(c, 16, 16, 34, 34, hover == "back", false)
+	c.glyph(icBack, 16, 16, 34, 34, 10.5, sk.text)
+	addHit(&popHits, c, 16, 16, 34, 34, "back")
+	c.text(tr("Выбор города"), 60, 16, W-76, 34, 14, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+
+	sx, sy, sh, sw := 16.0, 60.0, 40.0, W-32
+	c.roundA(sx, sy, sw, sh, 14, cBlack, 40)
+	c.borderA(sx+0.5, sy+0.5, sw-1, sh-1, 13.5, cWhite, 40, 1)
+	c.glyph(icSearch, sx+4, sy, 32, sh, 11, sk.dim)
+	ph := cityQuery
+	pc := sk.text
+	if ph == "" {
+		ph, pc = tr("Поиск города или области…"), sk.dim
+	}
+	c.text(ph, sx+36, sy, sw-48, sh, 12, fRegular, pc, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+	if cityQuery != "" && pulse(1.2) > 0.45 {
+		tw := textW(cityQuery, 12, fRegular)
+		if tw > sw-52 {
+			tw = sw - 52
+		}
+		c.roundA(sx+36+tw+1, sy+12, 1.5, 16, 0.5, sk.text, 200)
+	}
+	addHit(&popHits, c, sx, sy, sw, sh, "citysearch")
+
+	viewTop := sy + sh + 10
+	viewH := H - viewTop - 36
+	contentH := float64(len(list)) * cityRowH
+	if len(list) == 0 {
+		contentH = 44
+	}
+	maxS := math.Max(0, contentH-viewH)
+	cityScrollT = math.Max(0, math.Min(cityScrollT, maxS))
+	if dt := time.Since(cityScrollAt).Seconds(); dt < 0.2 && motionOn {
+		cityScroll += (cityScrollT - cityScroll) * (1 - math.Exp(-dt*16))
+	} else {
+		cityScroll = cityScrollT
+	}
+	if math.Abs(cityScroll-cityScrollT) < 0.3 {
+		cityScroll = cityScrollT
+	}
+	cityScrollAt = time.Now()
+
+	c.clip(0, viewTop, W, viewH)
+	n0 := len(popHits)
+	cardX, cardW := 16.0, W-32
+	if len(list) == 0 {
+		c.text(tr("Ничего не найдено"), cardX+8, viewTop+8-cityScroll, cardW-16, 28, 12, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
+	} else {
+		sk.card(c, cardX, viewTop-cityScroll, cardW, contentH, 16)
+		for i, info := range list {
+			ry := viewTop - cityScroll + float64(i)*cityRowH
+			id := "pick:" + info.ID
+			if i > 0 {
+				c.roundA(cardX+14, ry, cardW-28, 1, 0, cWhite, 26)
+			}
+			if info.ID == cur {
+				c.roundA(cardX+6, ry+6, cardW-12, cityRowH-10, 12, cGreen, 36)
+				c.glyph(icCheck, cardX+cardW-36, ry, 28, cityRowH, 11, cGreen)
+			} else if hover == id {
+				c.roundA(cardX+6, ry+4, cardW-12, cityRowH-8, 12, cWhite, 16)
+			}
+			c.text(tr(info.Name), cardX+16, ry+6, cardW-58, 22, 13, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+			c.text(tr(info.Oblast), cardX+16, ry+26, cardW-58, 18, 10.5, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+			addHit(&popHits, c, cardX, ry, cardW, cityRowH, id)
+		}
+	}
+	c.unclip()
+	keep := popHits[:n0]
+	for _, h := range popHits[n0:] {
+		if cy := float64(h.r.Top+h.r.Bottom) / 2; cy >= px(viewTop) && cy <= px(viewTop+viewH) {
+			keep = append(keep, h)
+		}
+	}
+	popHits = keep
+	if maxS > 0 {
+		th := math.Max(24, viewH*viewH/contentH)
+		ty := viewTop + (viewH-th)*cityScroll/maxS
+		c.roundA(W-7, ty, 3, th, 1.5, cWhite, 70)
+	}
+	foot := trf("%d областей · energy-ua.info", len(cityCatalog))
+	c.text(foot, 16, H-30, W-32, 20, 10.5, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+}
+
 // ---------- окно-предупреждение ----------
 
+// drawAlert — прежний отдельный кадр (снимки). Живые уведомления рисуются в окне виджета.
 func drawAlert(c canvas) {
 	alertHits = nil
-	W, H := alertW, alertH
+	drawNotice(c, alertW, alertH, &alertHits)
+}
+
+func drawNotice(c canvas, W, H float64, hits *[]hit) {
 	sk := auroraSkinPal([3]col{alertColor, mix(alertColor, 0x5B21F0, 0.55), mix(alertColor, cWhite, 0.35)})
 	sk.panel(c, W, H, 22)
 	// при появлении — разряд от молнии к значку и встряска значка
@@ -716,7 +838,7 @@ func drawAlert(c canvas) {
 	c.glyph(alertGlyph, 16+shake, 38, 24, 24, 12, alertColor)
 	c.marquee(alertTitle, 46, 38, W-46-16, 24, 13.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
 	body := strings.ReplaceAll(alertBody, " – ", "\u00a0–\u00a0") // диапазон не рвём переносом
-	c.text(body, 46, 62, W-46-16, 36, 11, fRegular, sk.sub, DT_WORDBREAK|DT_END_ELLIPSIS)
+	c.text(body, 46, 62, W-46-16, math.Max(36, H-62-52), 11, fRegular, sk.sub, DT_WORDBREAK|DT_END_ELLIPSIS)
 	bw, bh := 92.0, 32.0
 	bx, by := W-16-bw, H-14-bh
 	if alertAsk { // вопрос: «Да, света нет» / «Нет, это я»
@@ -724,25 +846,25 @@ func drawAlert(c canvas) {
 		yx := W - 16 - yw
 		sk.btn(c, yx, by, yw, bh, hover == "yes", true)
 		c.text(tr("Да, света нет"), yx, by, yw, bh, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-		addHit(&alertHits, c, yx, by, yw, bh, "yes")
+		addHit(hits, c, yx, by, yw, bh, "yes")
 		nx := yx - 8 - 104
 		sk.btn(c, nx, by, 104, bh, hover == "no", false)
 		c.text(tr("Нет, это я"), nx, by, 104, bh, 12, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-		addHit(&alertHits, c, nx, by, 104, bh, "no")
+		addHit(hits, c, nx, by, 104, bh, "no")
 	} else {
 		sk.btn(c, bx, by, bw, bh, hover == "ok", true)
 		c.text(tr("Понятно"), bx, by, bw, bh, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-		addHit(&alertHits, c, bx, by, bw, bh, "ok")
+		addHit(hits, c, bx, by, bw, bh, "ok")
 	}
-	addHit(&alertHits, c, W-12-26, 8, 26, 26, "x")
-	addHit(&alertHits, c, 0, 0, W, H, "open") // клик по тексту — открыть график
+	addHit(hits, c, W-12-26, 8, 26, 26, "x")
+	addHit(hits, c, 0, 0, W, H, "open") // клик по тексту — открыть график
 }
 
 // ---------- клики ----------
 
 func click(hwnd uintptr, id string) {
 	lastClick = id
-	if hwnd == alertHwnd {
+	if hwnd == alertHwnd || view == "alert" && (id == "yes" || id == "no" || id == "ok" || id == "x" || id == "open") {
 		switch id {
 		case "yes":
 			askAnswer(true)
@@ -751,14 +873,14 @@ func click(hwnd uintptr, id string) {
 		case "ok", "x":
 			if alertAsk {
 				askAnswer(false)
+			} else {
+				dismissAlert()
 			}
-			alertL.hide()
 		case "open":
 			if alertAsk {
 				return // сначала ответьте на вопрос
 			}
-			alertL.hide()
-			showPopup()
+			openAlertSchedule()
 		}
 		return
 	}
@@ -830,7 +952,15 @@ func click(hwnd uintptr, id string) {
 	case id == "sw:mini":
 		setMini(!miniOn())
 	case id == "back":
+		if view == "cities" {
+			closeCities()
+			break
+		}
 		view = "main"
+	case id == "citypick":
+		openCities()
+	case strings.HasPrefix(id, "pick:"):
+		applyCity(id[5:])
 	case id == "stats":
 		openStats()
 	case strings.HasPrefix(id, "sd:"):
@@ -840,6 +970,8 @@ func click(hwnd uintptr, id string) {
 		}
 	case strings.HasPrefix(id, "cp:"):
 		save(func() { cfg.ChargePct, _ = strconv.Atoi(id[3:]) })
+	case id == "ch:bar" || id == "ch:ring":
+		setChart(id[3:])
 	case id == "tab0":
 		switchTab(0)
 	case id == "tab1":
@@ -849,19 +981,7 @@ func click(hwnd uintptr, id string) {
 	case id == "refresh":
 		fetch()
 	case strings.HasPrefix(id, "city:"):
-		mu.Lock()
-		cur := cityID(cfg.City)
-		mu.Unlock()
-		if cityID(id[5:]) != cur {
-			save(func() {
-				// другой город — другие дома: очередь адреса выбирается заново
-				cfg.City, cfg.Queue = cityID(id[5:]), ""
-				syncPlace()
-				sched, lastErr = scheds[cfg.City], ""
-			})
-			trayUpdate(false)
-			fetch()
-		}
+		applyCity(id[5:])
 	case id == "sw:warn":
 		save(func() { cfg.Warn = !cfg.Warn })
 	case id == "sw:tom":
@@ -900,13 +1020,25 @@ func click(hwnd uintptr, id string) {
 	popL.relayout()
 }
 
-// escape: закрыть меню → вернуться из настроек → плавно спрятать окошко.
+// escape: закрыть меню → назад из города или уведомления → из настроек → спрятать окошко.
 func escape() {
 	switch {
 	case dropOpen:
 		dropOpen = false
 	case placesOpen:
 		placesOpen, rmArm = false, -1
+	case view == "cities" && cityQuery != "":
+		cityQuery = ""
+		cityScroll, cityScrollT = 0, 0
+	case view == "cities":
+		closeCities()
+	case view == "alert":
+		if alertAsk {
+			askAnswer(false)
+		} else {
+			dismissAlert()
+		}
+		return
 	case view != "main":
 		view = "main"
 	default:
@@ -925,12 +1057,21 @@ func key(vk uintptr) {
 		return
 	case vk == 0x74: // F5
 		fetch()
-	case vk == 0x0D && alertL.shown:
+	case vk == 0x0D && view == "alert":
 		if alertAsk {
 			askAnswer(false) // Enter на вопросе — как «Нет»
 		} else {
-			alertL.hide()
+			dismissAlert()
 		}
+		return
+	case view == "cities" && vk == 0x0D:
+		if list := filteredCities(cityQuery); len(list) > 0 {
+			applyCity(list[0].ID)
+		}
+	case view == "cities" && (vk == 0x28 || vk == 0x22):
+		scrollCities(cityRowH)
+	case view == "cities" && (vk == 0x26 || vk == 0x21):
+		scrollCities(-cityRowH)
 	case view == "settings" && (vk == 0x28 || vk == 0x22): // ↓ PgDn
 		scrollSettings(88)
 	case view == "settings" && (vk == 0x26 || vk == 0x21): // ↑ PgUp
@@ -966,6 +1107,95 @@ func openSettings() {
 	view, dropOpen, exitArm = "settings", false, time.Time{}
 	setScroll, setScrollT = 0, 0
 	autoOn = autostartEnabled()
+}
+
+// applyCity переключает адрес на город и, если открыт список, возвращает назад.
+func applyCity(id string) {
+	id = cityID(id)
+	mu.Lock()
+	changed := cityID(cfg.City) != id
+	if changed {
+		cfg.City, cfg.Queue = id, ""
+		syncPlace()
+		sched, lastErr = scheds[cfg.City], ""
+		saveJSON("config.json", cfg)
+	}
+	mu.Unlock()
+	if changed {
+		trayUpdate(false)
+		fetch()
+	}
+	if view == "cities" {
+		closeCities()
+	}
+}
+
+func cityBackspace() {
+	rs := []rune(cityQuery)
+	if len(rs) == 0 {
+		return
+	}
+	cityQuery = string(rs[:len(rs)-1])
+	cityScroll, cityScrollT = 0, 0
+}
+
+// cityType — символ в строку поиска. Backspace приходит и как WM_CHAR.
+func cityType(r rune) {
+	if r == 8 {
+		cityBackspace()
+		return
+	}
+	if r < 32 || r == 127 || (r >= 0xD800 && r <= 0xDFFF) {
+		return
+	}
+	if len([]rune(cityQuery)) >= 48 {
+		return
+	}
+	cityQuery += string(r)
+	cityScroll, cityScrollT = 0, 0
+}
+
+// alertShown — уведомление открыто внутри окна виджета.
+func alertShown() bool {
+	return view == "alert" && popL != nil && popL.shown
+}
+
+// alertBack — экран, который был открыт, когда пришло уведомление.
+// Пусто — окно выросло из виджета и после закрытия свернётся обратно.
+var alertBack string
+
+// dismissAlert закрывает уведомление: назад на прежний экран или плавно в виджет.
+func dismissAlert() {
+	back := alertBack
+	alertBack = ""
+	alertAsk = false
+	alertUntil = time.Time{}
+	if popL == nil || !popL.shown {
+		if back != "" {
+			view = back
+		} else {
+			view = "main"
+		}
+		return
+	}
+	if back != "" {
+		view = back
+		popL.relayout()
+		return
+	}
+	// view остаётся "alert", пока окно сворачивается в виджет — кадр морфа рисует уведомление
+	hidePopup()
+}
+
+// openAlertSchedule — щелчок по тексту уведомления открывает график в этом же окне.
+func openAlertSchedule() {
+	alertBack = ""
+	alertAsk = false
+	alertUntil = time.Time{}
+	view = "main"
+	if popL != nil && popL.vis {
+		popL.relayout()
+	}
 }
 
 func toggleDrop() {

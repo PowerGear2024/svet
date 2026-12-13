@@ -75,7 +75,11 @@ func runSnapshot(dir string, args []string) {
 			renderPNG(S(popupW), S(popupHeight()), drawPopup, R, true, filepath.Join(dir, th+"_"+name))
 		}
 		view, tab, dropOpen = "main", 0, false
+		cfg.Chart = "bar"
 		shot("1_today.png")
+		cfg.Chart = "ring"
+		shot("1c_ring.png")
+		cfg.Chart = "bar"
 		{ // сколько стоит кадр: для 60 кадров/с нужно меньше 16 мс
 			perf := func(w, h int, draw func(canvas), r float64) time.Duration {
 				s := getSurf(9, w, h)
@@ -106,7 +110,16 @@ func runSnapshot(dir string, args []string) {
 		autoOn = autostartEnabled()
 		dropOpen, view = false, "settings"
 		shot("4_settings.png")
-		view = "main"
+		view = "cities"
+		shot("4b_cities.png")
+		cityQuery = "хар"
+		shot("4c_cities_search.png")
+		cityQuery, view = "", "alert"
+		alertColor, alertGlyph, alertTitle, alertBody = cAmber, icWarning, tr("Скоро отключение"), tr("Окно со звуком заранее")
+		shot("4d_notice.png")
+		alertAsk = true
+		shot("4e_notice_ask.png")
+		alertAsk, view = false, "main"
 
 		alertColor, alertGlyph, alertTitle, alertBody = cAmber, icWarning, trf("Через %s отключат свет", durText(30*time.Minute)),
 			trf("%s, очередь %s: без света %s – %s по графику. Зарядите устройства.", tr("Дом"), cfg.Queue, "16:00", "18:00")

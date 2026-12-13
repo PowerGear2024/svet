@@ -65,6 +65,8 @@ type Config struct {
 	// Sound — звук уведомлений: off | soft | loud; Quiet — тихие часы 23:00–07:00 без звука.
 	Sound string `json:"sound"`
 	Quiet bool   `json:"quiet"`
+	// Chart — вид графика на сегодня и завтра: bar (шкала) или ring (коло).
+	Chart string `json:"chart"`
 	// NoAutoUpdate — не ставить обновления автоматически (только сообщать и кнопкой).
 	NoAutoUpdate bool `json:"no_auto_update"`
 	// UpdNotified — о какой версии уже сообщили (чтобы не повторять).
@@ -305,11 +307,11 @@ func tick() {
 	if popL.shown {
 		popL.relayout()
 	}
-	if alertL.shown && !alertUntil.IsZero() && now.After(alertUntil) {
+	if alertShown() && !alertUntil.IsZero() && now.After(alertUntil) {
 		if alertAsk {
 			askAnswer(false) // на вопрос не ответили — считаем «нет»
 		} else {
-			alertL.hide()
+			dismissAlert()
 		}
 	}
 }
@@ -623,34 +625,64 @@ func initWindows() {
 }
 
 func showPopup() {
-	tab, tabOld, hover, view, dropOpen = 0, 0, "", "main", false
-	placesOpen, rmArm = false, -1 // меню адресов всегда закрыто при открытии
+	hover = ""
+	if view != "alert" {
+		tab, tabOld, view, dropOpen = 0, 0, "main", false
+		placesOpen, rmArm = false, -1 // меню адресов всегда закрыто при открытии
+	} else {
+		dropOpen = false
+		placesOpen, rmArm = false, -1
+	}
 	refreshMotion()
 	popL.show()
-	triggerStrike() // окошко «зажигается» разрядом
+	if view != "alert" {
+		triggerStrike() // окошко «зажигается» разрядом
+	}
 	call(pSetForegroundWindow, popHwnd)
 }
 
 func hidePopup() {
-	if popL.shown {
+	if popL != nil && popL.shown {
 		popL.hide()
 		lastHide = time.Now()
 	}
 }
 
+// showAlert разворачивает само окно виджета в уведомление (тот же якорь, что у меню).
+// Если меню уже открыто — оно плавно меняет высоту и после закрытия вернётся назад.
 func showAlert(color col, glyph rune, title, body string, autoHide time.Duration) {
 	alertColor, alertGlyph, alertTitle, alertBody = color, glyph, title, body
 	alertUntil = time.Time{}
 	if autoHide > 0 {
 		alertUntil = time.Now().Add(autoHide)
 	}
+	alertAsk = false
 	refreshMotion()
 	if motionOn {
 		alertZapT0 = time.Now()
 	}
-	alertAsk = false
-	alertL.show()
 	playSound()
+	if popL == nil {
+		view = "alert"
+		return
+	}
+	if popL.shown && view != "alert" {
+		alertBack = view
+	}
+	if !popL.shown {
+		alertBack = ""
+	}
+	view = "alert"
+	dropOpen, placesOpen = false, false
+	if !popL.shown && canMorph() {
+		openFromMini()
+		return
+	}
+	if !popL.shown {
+		showPopup()
+		return
+	}
+	popL.relayout()
 }
 
 func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
@@ -739,9 +771,18 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 				hidePopup()
 			}
 			return 0
-		case 0x020A: // WM_MOUSEWHEEL — прокрутка настроек
+		case 0x020A: // WM_MOUSEWHEEL — прокрутка настроек и списка городов
 			if hwnd == popHwnd && view == "settings" {
 				scrollSettings(-float64(int16(wp>>16)) / 120 * 66)
+			}
+			if hwnd == popHwnd && view == "cities" {
+				scrollCities(-float64(int16(wp>>16)) / 120 * 48)
+			}
+			return 0
+		case 0x0102: // WM_CHAR — набор в поиске города
+			if hwnd == popHwnd && view == "cities" {
+				cityType(rune(wp))
+				popL.relayout()
 			}
 			return 0
 		case WM_RBUTTONUP:
@@ -805,8 +846,12 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			click(hwnd, hitAt(hwnd, lp))
 			return 0
 		case WM_CLOSE:
-			if hwnd == popHwnd {
-				hidePopup()
+			if hwnd == popHwnd || view == "alert" {
+				if view == "alert" {
+					dismissAlert()
+				} else {
+					hidePopup()
+				}
 			} else {
 				alertL.hide()
 			}
@@ -842,9 +887,15 @@ var stateColor = map[string]uint32{"green": 0x22C55E, "red": 0xEF4444, "amber": 
 func hiconFrom(img *image.NRGBA) uintptr {
 	w, h := img.Rect.Dx(), img.Rect.Dy()
 	bmi := BITMAPINFOHEADER{Size: 40, Width: int32(w), Height: -int32(h), Planes: 1, BitCount: 32}
-	var bits uintptr
+	var bits *byte
 	hbm := call(pCreateDIBSection, 0, uintptr(unsafe.Pointer(&bmi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
-	dst := unsafe.Slice((*byte)(unsafe.Pointer(bits)), w*h*4)
+	if hbm == 0 || bits == nil {
+		if hbm != 0 {
+			call(pDeleteObject, hbm)
+		}
+		return 0
+	}
+	dst := unsafe.Slice(bits, w*h*4)
 	for i := 0; i < w*h; i++ {
 		dst[i*4+0] = img.Pix[i*4+2]
 		dst[i*4+1] = img.Pix[i*4+1]

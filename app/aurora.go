@@ -5,7 +5,6 @@ package main
 
 import (
 	"math"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -84,28 +83,8 @@ func auroraPanel(c canvas, W, H, R float64, P [3]col) {
 
 const auY0 = 214.0 // начало содержимого стеклянной плашки
 
-// auroraLive — на вкладке «Сегодня» есть живой отрезок с полоской.
-// Полоска — только про сегодня: до отключения завтра её не рисуем (вкладка «Завтра» для этого).
-func auroraLive(d mainData) bool {
-	if tab != 0 || !d.in.hasUntil {
-		return false
-	}
-	now := clock()
-	u := d.in.until
-	return d.in.off || dayKey(u) == dayKey(now) || dayKey(u.Add(-time.Minute)) == dayKey(now)
-}
-
 // auroraEnd — нижний край содержимого плашки.
-func auroraEnd(d mainData) float64 {
-	if tab == 2 {
-		return auY0 + 178 // статистика
-	}
-	n := float64(max(len(d.day), 1))
-	if auroraLive(d) {
-		return auY0 + 86 + n*34
-	}
-	return math.Max(auY0+n*34, 264) // плашка заполняет окно минимальной высоты (под меню очереди), без пустого низа
-}
+func auroraEnd(d mainData) float64 { return auY0 + chartBodyH(d) }
 
 func auroraHeight(d mainData) float64 { return auroraEnd(d) + 40 }
 
@@ -173,12 +152,24 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 	end := auroraEnd(d) + H - auroraHeight(d)
 	sk.card(c, 16, 166, W-32, end-166+8, 14)
 	tabs := []string{tr("Сегодня"), tr("Завтра"), tr("Неделя")}
+	const togW = 116.0
+	togX := W - 28 - togW
 	var tX, tW [3]float64
-	tx := 30.0
+	sumW := 0.0
 	for i, l := range tabs {
-		tX[i], tW[i] = tx, textW(l, 12, fSemibold)
-		tx += tW[i] + 20
+		tW[i] = textW(l, 12, fSemibold)
+		sumW += tW[i]
 	}
+	gap := 16.0
+	if avail := togX - 12 - 28 - sumW; avail < gap*2 {
+		gap = math.Max(8, avail/2)
+	}
+	tx := 28.0
+	for i := range tabs {
+		tX[i] = tx
+		tx += tW[i] + gap
+	}
+	drawChartToggle(c, sk, togX, 174, togW)
 	// подчёркивание переезжает к выбранной вкладке
 	up := animP(tabT0, 260*time.Millisecond)
 	ux := tX[tabOld] + (tX[tab]-tX[tabOld])*up
@@ -198,14 +189,6 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 	}
 
 	x0, xw := 30.0, W-60
-	row := func(y float64, dot, lc col, left, right string) {
-		c.roundA(x0, y, xw, 1, 0, cWhite, 16)
-		c.blob(x0+4, y+17, 9, 9, dot, 150)
-		c.circle(x0+4, y+17, 3.6, dot)
-		rw := textW(right, 11, fRegular) + 4
-		c.marquee(left, x0+16, y+1, xw-16-rw-6, 33, 12, fRegular, lc, DT_SINGLELINE|DT_VCENTER)
-		c.text(right, x0+xw-rw, y+1, rw, 33, 11, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_RIGHT)
-	}
 	msg := func(y float64, t string, ok bool) {
 		tc := sk.sub
 		if ok {
@@ -217,78 +200,23 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 	// содержимое вкладки: обрезаем по плашке (окно может ещё расти) и проявляем
 	c.clip(17, 207, W-34, end+8-1-207)
 	y := auY0
-	if auroraLive(d) {
-		// живой отрезок
-		since, until := d.in.since, d.in.until
-		f := 0.02
-		if until.After(since) {
-			f = math.Max(0.02, math.Min(1, float64(now.Sub(since))/float64(until.Sub(since))))
-		}
-		l := tr("свет есть с ") + since.Format("15:04")
-		r := tr("отключение ") + atT(until, now)
-		nextCol := col(0xFF2E63)
-		if d.in.off {
-			l, r, nextCol = tr("отключили в ")+since.Format("15:04"), tr("включение ")+atT(until, now), 0x00E5A0
-		}
-		c.text(l, x0, y, xw/2, 16, 11, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER)
-		c.text(r, x0+xw/2-30, y, xw/2+30, 16, 11, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_RIGHT)
-		ty := y + 26
-		tw := xw - 10
-		c.roundA(x0, ty, tw, 10, 5, cWhite, 22)
-		fw := math.Max(10, tw*f)
-		c.gradRound(x0, ty, fw, 10, 5, x0, 0, x0+fw, 0, gstop{0, P[1], 0}, gstop{0.55, P[1], 230}, gstop{1, P[0], 255})
-		currentFlow(c, x0, ty, fw, 10, P[2])
-		ex := x0 + tw
-		shockwave(c, ex, ty+5, 9.5, nextCol, 2.6)
-		c.blob(ex, ty+5, 16, 16, nextCol, 150)
-		c.circle(ex, ty+5, 9.5, nextCol)
-		c.bolt(ex-5, ty, 10, 0x0A0D14, 255)
-		cx := x0 + fw
-		pp := pulse(1.8)
-		c.blob(cx, ty+5, 20+5*pp, 20+5*pp, P[0], uint8(120+80*pp))
-		crackle(c, cx, ty+5, P[2])
-		c.blob(cx, ty+5, 11, 11, cWhite, 200)
-		c.circle(cx, ty+5, 7, cWhite)
-		c.text(tr("пройдено ")+strconv.Itoa(int(math.Round(f*100)))+"%", x0, y+42, xw/2, 16, 10.5, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
-		c.text(tr("осталось ")+durS(int(math.Ceil(until.Sub(now).Minutes()))), x0+xw/2, y+42, xw/2, 16, 10.5, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER|DT_RIGHT)
-		c.text(tr("ОТКЛЮЧЕНИЯ СЕГОДНЯ"), x0, y+66, xw, 16, 10, fBold, sk.dim, DT_SINGLELINE|DT_VCENTER)
-		y += 86
-	}
-
-	// оставшиеся окна дня: идущее и будущие — с отсчётом (прошедшие скрыты)
 	switch {
 	case tab == 2:
 		drawStats(c, sk, P, x0, xw, y, now)
-	case len(d.day) > 0:
-		base := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-		if tab == 1 {
-			base = base.AddDate(0, 0, 1)
-		}
-		for i, iv := range d.day {
-			a, b := base.Add(minutes(iv.A)), base.Add(minutes(iv.B))
-			span := hhmm(iv.A) + " – " + hhmm(iv.B)
-			dot, lc, right := col(0xFF3D73), sk.text, durText(minutes(iv.B-iv.A))
-			switch {
-			case tab == 1:
-			case !a.After(now) && d.in.skip:
-				right, dot = tr("не отключили ✓"), 0x00E5A0
-			case !a.After(now):
-				right = tr("идёт · ещё ") + durText(b.Sub(now))
-			default:
-				right = tr("через ") + durText(a.Sub(now))
-			}
-			row(y+float64(i)*34, dot, lc, span, right)
-		}
-	case tab == 0 && d.in.key == "gray":
-		msg(y, d.in.caption, false)
-	default:
+	case d.q == "" || !d.hasDay:
 		t, ok := emptyText(d)
 		msg(y, t, ok)
+	default:
+		drawDayChart(c, sk, x0, y, xw, d, now)
 	}
 
-	if k := animP(tabT0, 340*time.Millisecond); k < 1 {
-		c.roundA(17, 207, W-34, end+8-1-207, 0, 0x13161F, uint8(250*(1-k)))
+	fade := func(t0 time.Time, dur time.Duration) {
+		if k := animP(t0, dur); k < 1 {
+			c.roundA(17, 207, W-34, end+8-1-207, 0, 0x13161F, uint8(220*(1-k)))
+		}
 	}
+	fade(tabT0, 340*time.Millisecond)
+	fade(chartT0, 260*time.Millisecond)
 	c.unclip()
 
 	// откуда данные (и когда облэнерго последний раз меняло этот день)

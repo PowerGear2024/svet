@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -36,9 +37,24 @@ func httpGet(url, headers string) ([]byte, error) {
 	if i := strings.IndexByte(rest, '/'); i >= 0 {
 		host, path = rest[:i], rest[i:]
 	}
-	s, _, err := pWinHttpOpen.Call(wptr(userAgent), 4 /*AUTOMATIC_PROXY*/, 0, 0, 0)
+	ua := wstr(userAgent)
+	hostW, pathW := wstr(host), wstr(path)
+	method := wstr("GET")
+	var hdr *uint16
+	if headers != "" {
+		hdr = wstr(headers)
+	}
+	// буферы UTF-16 должны дожить до конца запроса: он длится секунды, и кольцо wptr
+	// за это время уже перезапишут кадры окна
+	defer runtime.KeepAlive(ua)
+	defer runtime.KeepAlive(hostW)
+	defer runtime.KeepAlive(pathW)
+	defer runtime.KeepAlive(method)
+	defer runtime.KeepAlive(hdr)
+
+	s, _, err := pWinHttpOpen.Call(uintptr(unsafe.Pointer(ua)), 4 /*AUTOMATIC_PROXY*/, 0, 0, 0)
 	if s == 0 {
-		s, _, err = pWinHttpOpen.Call(wptr(userAgent), 0, 0, 0, 0)
+		s, _, err = pWinHttpOpen.Call(uintptr(unsafe.Pointer(ua)), 0, 0, 0, 0)
 	}
 	if s == 0 {
 		return nil, fmt.Errorf("WinHTTP: %v", err)
@@ -48,19 +64,19 @@ func httpGet(url, headers string) ([]byte, error) {
 	dec := uint32(3) // gzip + deflate
 	pWinHttpSetOption.Call(s, 118, uintptr(unsafe.Pointer(&dec)), 4)
 
-	c, _, err := pWinHttpConnect.Call(s, wptr(host), 443, 0)
+	c, _, err := pWinHttpConnect.Call(s, uintptr(unsafe.Pointer(hostW)), 443, 0)
 	if c == 0 {
 		return nil, fmt.Errorf("нет связи с %s: %v", host, err)
 	}
 	defer pWinHttpCloseHandle.Call(c)
-	r, _, err := pWinHttpOpenRequest.Call(c, wptr("GET"), wptr(path), 0, 0, 0, 0x00800000 /*SECURE*/)
+	r, _, err := pWinHttpOpenRequest.Call(c, uintptr(unsafe.Pointer(method)), uintptr(unsafe.Pointer(pathW)), 0, 0, 0, 0x00800000 /*SECURE*/)
 	if r == 0 {
 		return nil, fmt.Errorf("WinHTTP: %v", err)
 	}
 	defer pWinHttpCloseHandle.Call(r)
 	var hp, hl uintptr
-	if headers != "" {
-		hp, hl = wptr(headers), 0xFFFFFFFF
+	if hdr != nil {
+		hp, hl = uintptr(unsafe.Pointer(hdr)), 0xFFFFFFFF
 	}
 	if ok, _, err := pWinHttpSendRequest.Call(r, hp, hl, 0, 0, 0, 0); ok == 0 {
 		return nil, fmt.Errorf("нет связи с %s: %v", host, err)

@@ -3,6 +3,7 @@ package main
 // Минимальные привязки к WinAPI без сторонних библиотек.
 
 import (
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -75,7 +76,23 @@ func call(p *syscall.LazyProc, a ...uintptr) uintptr {
 }
 
 func wstr(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
-func wptr(s string) uintptr { return uintptr(unsafe.Pointer(wstr(s))) }
+
+// wptr держит UTF-16 живым до следующих вызовов: иначе сборщик мусора может
+// забрать буфер сразу после превращения указателя в uintptr, ещё до syscall.
+var (
+	wpinMu sync.Mutex
+	wpin   [48]unsafe.Pointer
+	wpinN  int
+)
+
+func wptr(s string) uintptr {
+	p := wstr(s)
+	wpinMu.Lock()
+	wpin[wpinN%len(wpin)] = unsafe.Pointer(p)
+	wpinN++
+	wpinMu.Unlock()
+	return uintptr(unsafe.Pointer(p))
+}
 
 const (
 	WM_ACTIVATE       = 0x0006

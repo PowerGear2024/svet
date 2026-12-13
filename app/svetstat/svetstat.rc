@@ -1,7 +1,7 @@
 #pragma code_page(65001)
 1 VERSIONINFO
-FILEVERSION 2,0,0,0
-PRODUCTVERSION 2,4,0,0
+FILEVERSION 2,9,0,0
+PRODUCTVERSION 2,9,0,0
 FILEOS 0x40004
 FILETYPE 0x2
 BEGIN
@@ -11,12 +11,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Проект «Свет»"
       VALUE "FileDescription", "Свет — статистика использования ПК"
-      VALUE "FileVersion", "2.0"
+      VALUE "FileVersion", "2.9"
       VALUE "InternalName", "svetstat"
       VALUE "LegalCopyright", "© 2026 Проект «Свет»"
       VALUE "OriginalFilename", "svetstat.dll"
       VALUE "ProductName", "Свет · графики отключений света"
-      VALUE "ProductVersion", "2.4"
+      VALUE "ProductVersion", "2.9"
       VALUE "Comments", "Считает время программ, игр и сайтов. Данные остаются только на этом компьютере."
     END
   END
