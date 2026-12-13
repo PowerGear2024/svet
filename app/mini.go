@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	miniW = 220.0
+	miniW = 244.0 // на 24 шире прежних 220: «Весь день» и точка питания не теснятся
 	miniH = 58.0
 )
 
@@ -198,28 +198,25 @@ func drawMini(c canvas) {
 	miniHits = nil
 	chipW := 0.0
 	label, cl, on := modulePill()
-	chipID := ""
-	if btext, bcl, hot, bon := batteryBadge(); bon && (hot || !on) {
-		label, cl, on = btext, bcl, true
-		chipID = "watch"
+	dotC, dotOn := guardPowerDot()
+	dotSlot := 0.0
+	if dotOn {
+		// только точка, без «От сети 100%»: подпись не заезжает на «Весь день»
+		dotSlot = 26
+		drawMiniPowerDot(c, W-16, 18, dotC)
+		addHit(&miniHits, c, W-28, 6, 22, 24, "watch")
 	}
 	if on {
 		chipW = textW(label, 10, fSemibold) + 20
 		if chipW > 112 {
 			chipW = 112
 		}
-		cx := W - 8 - chipW
-		c.roundA(cx, 9, chipW, 18, 9, cl, 42)
-		if chipID == "watch" {
-			c.borderA(cx+0.5, 9.5, chipW-1, 17, 9, cl, 180, 1)
-		}
-		c.circle(cx+9, 18, 3.2, cl)
-		c.text(label, cx+14, 9, chipW-18, 18, 10, fSemibold, cl, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
-		if chipID != "" {
-			addHit(&miniHits, c, cx, 6, chipW, 24, chipID)
-		}
+		px := W - 8 - dotSlot - chipW
+		c.roundA(px, 9, chipW, 18, 9, cl, 42)
+		c.circle(px+9, 18, 3.2, cl)
+		c.text(label, px+14, 9, chipW-18, 18, 10, fSemibold, cl, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 	}
-	textRoom := W - 64 - chipW
+	textRoom := W - 64 - chipW - dotSlot
 	if textRoom < 48 {
 		textRoom = 48
 	}
@@ -250,6 +247,15 @@ func drawMini(c canvas) {
 		currentFlow(c, x0, H-9, w*f, 5, P[2])
 	}
 	drawLift(c, miniL, W, H, 18)
+}
+
+// drawMiniPowerDot — маленькая светящаяся точка: зелёная от сети, янтарная от батареи.
+func drawMiniPowerDot(c canvas, cx, cy float64, cl col) {
+	g := 0.65 + 0.35*pulse(2.2)
+	c.blob(cx, cy, 8.5, 8.5, cl, uint8(46+60*g))
+	c.circleA(cx, cy, 5.2, cl, uint8(36+24*g))
+	c.circle(cx, cy, 3.3, cl)
+	c.circleA(cx, cy, 1.2, cWhite, 200)
 }
 
 // miniYield — пока главное окно открыто поверх мини-виджета, виджет плавно прячется
