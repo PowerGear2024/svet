@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 )
@@ -42,7 +41,7 @@ func parseGuardSnap(b []byte) (guardSnap, error) {
 
 var (
 	guardMod  uintptr
-	guardLock syscall.Handle
+	guardLock winHandle
 	guardFns  struct{ init, snap, known, hide, stop, ver uintptr }
 	guardOK   bool
 	guardCur  guardSnap
@@ -69,20 +68,20 @@ func guardLoad() {
 		modSetErr("svetguard", errStr)
 		return
 	}
-	if v, _, _ := syscall.SyscallN(fns[5]); uint32(v) != 1 {
+	if v, _, _ := syscallN(fns[5]); uint32(v) != 1 {
 		pFreeLibrary.Call(mod)
-		syscall.CloseHandle(lock)
+		closeHandle(lock)
 		modSetErr("svetguard", tr("неподходящая версия модуля"))
 		return
 	}
 	dir := svetDataDir()
-	p, _ := syscall.UTF16PtrFromString(dir)
-	r, _, _ := syscall.SyscallN(fns[0], uintptr(unsafe.Pointer(p)))
+	p, _ := utf16PtrFromString(dir)
+	r, _, _ := syscallN(fns[0], uintptr(unsafe.Pointer(p)))
 	runtime.KeepAlive(p)
 	if r == 0 {
-		syscall.SyscallN(fns[4])
+		syscallN(fns[4])
 		pFreeLibrary.Call(mod)
-		syscall.CloseHandle(lock)
+		closeHandle(lock)
 		modSetErr("svetguard", tr("не удалось запустить модуль"))
 		return
 	}
@@ -95,13 +94,13 @@ func guardLoad() {
 
 func guardShutdown() bool {
 	if guardFns.stop != 0 {
-		syscall.SyscallN(guardFns.stop)
+		syscallN(guardFns.stop)
 	}
 	if guardMod != 0 && !waitDLLThreads(guardMod, 2*time.Second) {
 		return false
 	}
 	if guardLock != 0 {
-		syscall.CloseHandle(guardLock)
+		closeHandle(guardLock)
 		guardLock = 0
 	}
 	if guardMod != 0 {
@@ -196,7 +195,7 @@ func showGuardAlert(d guardDev) {
 		vendor = tr("Неизвестное устройство")
 	}
 	body := vendor + "\n" + d.IP + "  ·  " + d.MAC
-	showAlert(cAmber, icWarning, tr("Новое устройство в сети"), body, 3*time.Minute)
+	showAlert(cAmber, icShieldAlert, tr("Новое устройство в сети"), body, 3*time.Minute)
 	alertActs = []alertAct{{"gd:known", tr("Это мой")}, {"gd:hide", tr("Скрыть")}}
 	if popL != nil && popL.vis {
 		popL.relayout()
@@ -238,10 +237,18 @@ func drawGuardTab(c canvas, sk skin, x, y, w float64) {
 			micC, micT = cAmber, tr("Микрофон занят")
 		}
 	}
-	c.circle(x+16, y+22, 5, camC)
+	camI := icCameraOff
+	if s.Cam {
+		camI = icCamera
+	}
+	c.glyph(camI, x+4, y+16, 22, 26, 14, camC)
 	c.text(camT, x+28, y+8, half-20, 40, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 	if micT != "" {
-		c.circle(x+half+16, y+22, 5, micC)
+		micI := icMicOff
+		if s.Mic {
+			micI = icMic
+		}
+		c.glyph(micI, x+half+4, y+16, 22, 26, 14, micC)
 		c.text(micT, x+half+28, y+8, half-24, 40, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 	}
 	y += 66
@@ -291,8 +298,9 @@ func drawGuardTab(c canvas, sk skin, x, y, w float64) {
 		if d.Status == "new" {
 			badge, bc = tr("новый"), cAmber
 		}
-		c.text(vendor+"  "+d.IP, x+10, y+2, w-120, 20, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
-		c.text(d.MAC, x+10, y+20, w-150, 18, 10.5, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
+		c.glyph(icWifi, x+6, y+8, 18, 26, 12, sk.sub)
+		c.text(vendor+"  "+d.IP, x+26, y+2, w-136, 20, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+		c.text(d.MAC, x+26, y+20, w-166, 18, 10.5, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
 		bw := textW(badge, 10, fSemibold) + 14
 		c.roundA(x+w-12-bw, y+6, bw, 16, 8, bc, 40)
 		c.text(badge, x+w-12-bw, y+6, bw, 16, 10, fSemibold, bc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)

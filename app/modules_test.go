@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"math"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPayloadModulesBackwardCompatible(t *testing.T) {
@@ -153,6 +155,100 @@ func TestTabBarNoOverlap(t *testing.T) {
 	}
 	if math.Abs((xs[1]+ws[1])-xs[1]) < 1 {
 		t.Fatal("нулевая ширина")
+	}
+}
+
+func TestInstallStagedHashAfterSuccessAndRetry(t *testing.T) {
+	oldDir, oldInstall := cfgDir, stageInstall
+	oldQ, oldNotes := stageQ, noteQ
+	defer func() {
+		cfgDir, stageInstall = oldDir, oldInstall
+		stageMu.Lock()
+		stageQ = oldQ
+		stageMu.Unlock()
+		noteMu.Lock()
+		noteQ = oldNotes
+		noteMu.Unlock()
+	}()
+	cfgDir = t.TempDir()
+	stageQ, noteQ = nil, nil
+	sha := strings.Repeat("ab", 32)
+	calls := 0
+	stageInstall = func(id string, body []byte) (bool, bool) {
+		if id != "svetalert" || string(body) != "dll" {
+			t.Fatalf("install %s %q", id, body)
+		}
+		calls++
+		return true, calls >= 2
+	}
+	it := stagedMod{
+		id: "svetalert", body: []byte("dll"), notify: true, from: "1.0.0",
+		meta: updModule{Filename: "svetalert.dll", Version: "1.1.0", SHA256: sha, Notes: map[string]string{"uk": "Журнал тривог"}},
+	}
+	if installStaged(it) {
+		t.Fatal("первая установка не должна пройти")
+	}
+	if _, err := os.Stat(dllOKPath()); !os.IsNotExist(err) {
+		m := dllReadOK()
+		if m["svetalert.dll"] != "" {
+			t.Fatal("хеш записан до успеха", m)
+		}
+	}
+	setLang("uk")
+	defer setLang("ru")
+	if !installStaged(it) {
+		t.Fatal("вторая установка")
+	}
+	if dllReadOK()["svetalert.dll"] != sha {
+		t.Fatal(dllReadOK())
+	}
+	noteMu.Lock()
+	got := append([][3]string(nil), noteQ...)
+	noteQ = nil
+	noteMu.Unlock()
+	if len(got) != 1 || got[0][0] != "Модуль тривог оновлено" || got[0][1] != "Журнал тривог" || got[0][2] != "1.0.0 → 1.1.0" {
+		t.Fatalf("плашка %+v", got)
+	}
+
+	calls = 0
+	stageInstall = func(id string, _ []byte) (bool, bool) {
+		calls++
+		return id == "svetguard", false
+	}
+	stageMu.Lock()
+	stageQ = nil
+	stageMu.Unlock()
+	stageModule(stagedMod{id: "svetguard", body: []byte("x"), meta: updModule{Filename: "svetguard.dll", Version: "1.2.0", SHA256: strings.Repeat("cd", 32)}})
+	now := time.Now()
+	applyStaged(now, true)
+	if calls != 1 {
+		t.Fatal("попыток", calls)
+	}
+	stageMu.Lock()
+	if len(stageQ) != 1 || stageQ[0].after.Sub(now) < time.Second || stageQ[0].after.Sub(now) >= 6*time.Hour {
+		t.Fatalf("backoff %+v", stageQ)
+	}
+	stageMu.Unlock()
+	applyStaged(now, true)
+	if calls != 1 {
+		t.Fatal("повтор раньше паузы", calls)
+	}
+	stageMu.Lock()
+	stageQ[0].after = now.Add(-time.Second)
+	stageMu.Unlock()
+	stageInstall = func(string, []byte) (bool, bool) { calls++; return true, true }
+	applyStaged(now, true)
+	if calls != 2 {
+		t.Fatal("после паузы", calls)
+	}
+	stageMu.Lock()
+	left := len(stageQ)
+	stageMu.Unlock()
+	if left != 0 {
+		t.Fatal("очередь не пуста", left)
+	}
+	if stagedRetry >= 6*time.Hour {
+		t.Fatal(stagedRetry)
 	}
 }
 

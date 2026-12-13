@@ -26,6 +26,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -85,6 +86,7 @@ var (
 	updDllFrom  string
 	updDllTo    string
 	updDllNotes map[string]string
+	updDllAfter time.Time // не раньше: повтор, если прошлый swap не удался
 )
 
 // updSource — откуда брать latest.json и exe: GitHub или (для проверки) локальная папка.
@@ -305,6 +307,7 @@ func updCheckDLL(p updPayload) error {
 	updMu.Lock()
 	updDllReady, updDllBody, updDllSHA = true, body, strings.ToLower(m.SHA256)
 	updDllFrom, updDllTo, updDllNotes = modLocalVer("svetstat"), m.Version, m.Notes
+	updDllAfter = time.Time{}
 	updMu.Unlock()
 	return nil
 }
@@ -315,39 +318,49 @@ func updApplyDLL() {
 	updMu.Lock()
 	body, sha := updDllBody, updDllSHA
 	from, to, notes := updDllFrom, updDllTo, updDllNotes
-	updDllReady, updDllBody = false, nil
+	updDllReady = false
 	updMu.Unlock()
 	if len(body) == 0 {
 		return
 	}
-	dllApprove(sha) // доверять новому хешу (он из подписанного манифеста)
-	dllApproveFile("svetstat.dll", sha)
 	title, text, badge := formatUpdateNotice("Модуль статистики обновлён", from, to, notes)
+	ok := false
 	if usageOn() && usageMod != 0 {
 		if usageReload(body) {
-			modRemember("svetstat", to, sha)
+			ok = true
 			logLine("библиотека статистики обновлена (" + sha[:8] + ")")
-			showUpdateNotice(title, text, badge)
 		} else {
 			logLine("не удалось обновить библиотеку статистики: " + usageErr)
 		}
+	} else {
+		p := filepath.Join(cfgDir, "svetstat.dll") // статистика выключена — обновим файл на диске
+		tmp := p + ".new"
+		if os.WriteFile(tmp, body, 0644) == nil && os.Rename(tmp, p) == nil {
+			ok = true
+			logLine("библиотека статистики обновлена на диске (" + sha[:8] + ")")
+		} else {
+			os.Remove(tmp)
+		}
+	}
+	if !ok {
+		// файл не сменился — хеш не записываем и пробуем снова намного раньше 6 часов
+		updMu.Lock()
+		updDllReady, updDllBody, updDllSHA = true, body, sha
+		updDllFrom, updDllTo, updDllNotes = from, to, notes
+		updDllAfter = time.Now().Add(stagedRetry)
+		updMu.Unlock()
 		return
 	}
-	p := filepath.Join(cfgDir, "svetstat.dll") // статистика выключена — обновим файл на диске
-	tmp := p + ".new"
-	if os.WriteFile(tmp, body, 0644) == nil && os.Rename(tmp, p) == nil {
-		modRemember("svetstat", to, sha)
-		logLine("библиотека статистики обновлена на диске (" + sha[:8] + ")")
-		showUpdateNotice(title, text, badge)
-	} else {
-		os.Remove(tmp)
-	}
+	dllApprove(sha)
+	dllApproveFile("svetstat.dll", sha)
+	modRemember("svetstat", to, sha)
+	showUpdateNotice(title, text, badge)
 }
 
 // updSelfTestRun — пробный запуск нового exe без окон.
 func updSelfTestRun(exe string) error {
 	cmd := exec.Command(exe, "--selftest")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideWindow(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Start(); err != nil {
@@ -436,8 +449,9 @@ func updTick(now time.Time) {
 	// отдельное обновление библиотеки — без перезапуска окна, в тихий момент
 	updMu.Lock()
 	dllReady := updDllReady
+	dllAfter := updDllAfter
 	updMu.Unlock()
-	if dllReady && auto && updQuiet(now) {
+	if dllReady && auto && updQuiet(now) && (dllAfter.IsZero() || !now.Before(dllAfter)) {
 		updApplyDLL()
 	}
 	if st != "ready" {
@@ -454,7 +468,7 @@ func updTick(now time.Time) {
 		cfg.UpdNotified = p.Version
 		saveJSON("config.json", cfg)
 		mu.Unlock()
-		showAlert(cAccent, icRefresh, trf("Доступна версия %s", p.Version), updNotes(p.Notes)+tr("Обновить — в настройках, раздел «Система»."), 2*time.Minute)
+		showAlert(cAccent, icDownload, trf("Доступна версия %s", p.Version), updNotes(p.Notes)+tr("Обновить — в настройках, раздел «Система»."), 2*time.Minute)
 	}
 }
 
@@ -538,11 +552,7 @@ func updRollbackHere(ver string) {
 // updStartup — при запуске: подчистить старое.
 func updStartup() {
 	os.Remove(exePath + ".bad")
-	if fi, err := os.Stat(exePath + ".old"); err == nil && time.Since(fi.ModTime()) > 24*time.Hour {
-		if _, err := os.Stat(filepath.Join(updDir(), "pending.json")); err != nil {
-			os.Remove(exePath + ".old")
-		}
-	}
+	startOldExeCleanup()
 	// скачанные файлы старых версий
 	files, _ := filepath.Glob(filepath.Join(updDir(), "Svet-*.exe"))
 	for _, f := range files {
@@ -551,6 +561,65 @@ func updStartup() {
 			os.Remove(f)
 		}
 	}
+}
+
+// oldExeGap / oldExeSpan — предыдущий процесс ещё держит «Свет.exe.old» несколько
+// сотен миллисекунд после передачи управления. Пробуем сразу и, если файл занят,
+// ещё раз в 500 мс, не дольше ~10 с.
+var (
+	oldExeGap  = 500 * time.Millisecond
+	oldExeSpan = 10 * time.Second
+	removePath = os.Remove
+)
+
+func isFileBusy(err error) bool {
+	if err == nil || os.IsNotExist(err) {
+		return false
+	}
+	if os.IsPermission(err) {
+		return true
+	}
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	if errno, ok := err.(syscall.Errno); ok {
+		switch errno {
+		case 5, 32, 33: // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+			return true
+		}
+	}
+	return false
+}
+
+// removeOldExe удаляет файл предыдущей версии. Имя может быть кириллическим
+// («Свет.exe.old»): путь берётся как os.Executable()+".old".
+func removeOldExe(path string) {
+	if path == "" || path == ".old" {
+		return
+	}
+	deadline := time.Now().Add(oldExeSpan)
+	for {
+		err := removePath(path)
+		if err == nil || os.IsNotExist(err) {
+			return
+		}
+		if !isFileBusy(err) || !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(oldExeGap)
+	}
+}
+
+var oldExeOnce sync.Once
+
+func startOldExeCleanup() {
+	oldExeOnce.Do(func() {
+		if exePath == "" {
+			return
+		}
+		go removeOldExe(exePath + ".old")
+	})
 }
 
 // updFinish — новая версия работает: убрать отметку и сказать, что нового.
@@ -566,7 +635,7 @@ func updFinish() {
 		return
 	}
 	logLine(fmt.Sprintf("обновление %s → %s прошло", pd.From, pd.To))
-	showAlert(cAccent, icRefresh, trf("Обновлено до %s", appVer), updNotes(pd.Notes)+trf("Было %s.", pd.From), 30*time.Second)
+	showAlert(cAccent, icSparkles, trf("Обновлено до %s", appVer), updNotes(pd.Notes)+trf("Было %s.", pd.From), 30*time.Second)
 }
 
 // updGuardRollback — сторож: новая версия падает раз за разом сразу после обновления.

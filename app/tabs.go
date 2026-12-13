@@ -146,33 +146,27 @@ func dpiWidth(logical, scale float64) float64 {
 	return math.Round(logical*scale) / scale
 }
 
-// drawMainTabs рисует ряд вкладок. true — переключатель «Шкала | Коло» стоит в этом ряду.
-func drawMainTabs(c canvas, sk skin, W float64) bool {
+// drawMainTabs рисует только подписи вкладок. «Шкала | Коло» живёт в области графика,
+// иначе пять вкладок («Сьогодні» … «Сторож») обрезаются многоточием.
+func drawMainTabs(c canvas, sk skin, W float64) {
 	tabs := mainTabs()
 	if len(tabs) == 0 {
-		return false
+		return
 	}
 	size := 12.0
-	measure := func(sz float64) []float64 {
-		w := make([]float64, len(tabs))
-		for i, t := range tabs {
-			w[i] = textW(t.label, sz, fSemibold)
-		}
-		return w
-	}
-	widths := measure(size)
 	left, right := 28.0, W-16
-	xs, ws, togX, on, sc := tabRow(widths, left, right, 116, 8, 16)
-	if sc < 0.98 {
-		size = math.Max(9.5, 12*sc)
-		widths = measure(size)
-		xs, ws, togX, on, sc = tabRow(widths, left, right, 116, 8, 16)
-		if sc < 0.999 {
-			size = math.Max(9, size*sc)
+	var xs, ws []float64
+	for {
+		widths := make([]float64, len(tabs))
+		for i, t := range tabs {
+			widths[i] = textW(t.label, size, fSemibold)
 		}
-	}
-	if on {
-		drawChartToggle(c, sk, togX, 174, 116)
+		var sc float64
+		xs, ws, _, _, sc = tabRow(widths, left, right, 0, 6, 18)
+		if sc >= 0.999 || size <= 8.5 {
+			break
+		}
+		size = math.Max(8.5, size*sc)
 	}
 	up := animP(tabT0, 260*time.Millisecond)
 	pi, oi := tabPos(tabs, tab), tabPos(tabs, tabOld)
@@ -191,9 +185,6 @@ func drawMainTabs(c canvas, sk skin, W float64) bool {
 			tc = sk.sub
 		}
 		flags := uintptr(DT_SINGLELINE | DT_VCENTER)
-		if textW(t.label, size, fSemibold) > ws[i]+0.6 {
-			flags |= DT_END_ELLIPSIS
-		}
 		c.text(t.label, xs[i], 177, ws[i]+1, 20, size, fSemibold, tc, flags)
 		pad := 4.0
 		if i+1 < len(xs) {
@@ -203,7 +194,25 @@ func drawMainTabs(c canvas, sk skin, W float64) bool {
 		}
 		addHit(&popHits, c, xs[i]-pad, 170, ws[i]+2*pad, 34, id)
 	}
-	return on
+}
+
+// chartToggleInContent — переключатель графика только на «Сегодня» и «Завтра»,
+// когда график вообще есть. Не в ряду вкладок.
+func chartToggleInContent(tabID int, hasDay bool, q string) bool {
+	return (tabID == 0 || tabID == 1) && hasDay && q != ""
+}
+
+const chartToggleW = 156.0
+
+func chartToggleBox(contentX, contentW float64) (x, w float64) {
+	return contentX + contentW - chartToggleW, chartToggleW
+}
+
+func scheduleChrome(d mainData) float64 {
+	if chartToggleInContent(tab, d.hasDay, d.q) {
+		return 34
+	}
+	return 0
 }
 
 func popupWidth() float64 {

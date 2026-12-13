@@ -4,16 +4,15 @@ package main
 
 import (
 	"sync"
-	"syscall"
 	"unsafe"
 )
 
 var (
-	user32   = syscall.NewLazyDLL("user32.dll")
-	gdi32    = syscall.NewLazyDLL("gdi32.dll")
-	shell32  = syscall.NewLazyDLL("shell32.dll")
-	kernel32 = syscall.NewLazyDLL("kernel32.dll")
-	advapi32 = syscall.NewLazyDLL("advapi32.dll")
+	user32   = newLazyDLL("user32.dll")
+	gdi32    = newLazyDLL("gdi32.dll")
+	shell32  = newLazyDLL("shell32.dll")
+	kernel32 = newLazyDLL("kernel32.dll")
+	advapi32 = newLazyDLL("advapi32.dll")
 
 	pRegisterClassEx       = user32.NewProc("RegisterClassExW")
 	pCreateWindowEx        = user32.NewProc("CreateWindowExW")
@@ -70,12 +69,12 @@ var (
 	pRegCloseKey    = advapi32.NewProc("RegCloseKey")
 )
 
-func call(p *syscall.LazyProc, a ...uintptr) uintptr {
+func call(p *lazyProc, a ...uintptr) uintptr {
 	r, _, _ := p.Call(a...)
 	return r
 }
 
-func wstr(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
+func wstr(s string) *uint16 { p, _ := utf16PtrFromString(s); return p }
 
 // wptr держит UTF-16 живым до следующих вызовов: иначе сборщик мусора может
 // забрать буфер сразу после превращения указателя в uintptr, ещё до syscall.
@@ -253,7 +252,7 @@ func setAutostart(on bool, exe string) bool {
 		call(pRegDeleteValue, h, wptr(runName))
 		return true
 	}
-	v, _ := syscall.UTF16FromString(`"` + exe + `" --autostart`)
+	v, _ := utf16FromString(`"` + exe + `" --autostart`)
 	r := call(pRegSetValueEx, h, wptr(runName), 0, 1 /*REG_SZ*/, uintptr(unsafe.Pointer(&v[0])), uintptr(len(v)*2))
 	return r == 0
 }

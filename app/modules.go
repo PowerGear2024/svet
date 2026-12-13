@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
 )
@@ -123,9 +121,8 @@ func dllOKPath() string { return filepath.Join(cfgDir, "dllok.json") }
 
 func dllReadOK() map[string]string {
 	m := map[string]string{}
-	b, err := os.ReadFile(dllOKPath())
-	if err == nil {
-		json.Unmarshal(b, &m)
+	if !readJSONFile(dllOKPath(), &m) {
+		return map[string]string{}
 	}
 	return m
 }
@@ -136,10 +133,7 @@ func dllApproveFile(name, hexSHA string) {
 	}
 	m := dllReadOK()
 	m[strings.ToLower(name)] = strings.ToLower(hexSHA)
-	b, err := json.Marshal(m)
-	if err == nil {
-		os.WriteFile(dllOKPath(), b, 0644)
-	}
+	writeJSONFile(dllOKPath(), m)
 	if strings.EqualFold(name, "svetstat.dll") {
 		dllApprove(hexSHA)
 	}
@@ -166,9 +160,8 @@ func modStatePath() string { return filepath.Join(cfgDir, "modules.json") }
 
 func modStates() map[string]modState {
 	m := map[string]modState{}
-	b, err := os.ReadFile(modStatePath())
-	if err == nil {
-		json.Unmarshal(b, &m)
+	if !readJSONFile(modStatePath(), &m) {
+		return map[string]modState{}
 	}
 	return m
 }
@@ -179,10 +172,7 @@ func modRemember(id, ver, sha string) {
 	}
 	m := modStates()
 	m[id] = modState{Version: ver, SHA256: strings.ToLower(sha)}
-	b, err := json.MarshalIndent(m, "", "  ")
-	if err == nil {
-		os.WriteFile(modStatePath(), b, 0644)
-	}
+	writeJSONFile(modStatePath(), m)
 }
 
 func modLocalVer(id string) string { return modStates()[id].Version }
@@ -292,6 +282,22 @@ type stagedMod struct {
 	meta   updModule
 	notify bool
 	from   string
+	after  time.Time // повтор после неудачной установки, раньше чем через 6 часов
+}
+
+// stagedRetry — пауза перед повтором, если замену DLL не удалось довести до конца.
+var stagedRetry = 45 * time.Second
+
+// stageInstall подменяет библиотеку. Тесты подменяют функцию, не трогая Windows.
+var stageInstall = func(id string, body []byte) (handled, ok bool) {
+	switch id {
+	case "svetalert":
+		return true, alertInstall(body)
+	case "svetguard":
+		return true, guardInstall(body)
+	default:
+		return false, false
+	}
 }
 
 var (
@@ -350,7 +356,7 @@ func flushNotice() {
 }
 
 func showUpdateNotice(title, body, badge string) {
-	showAlert(cAccent, icRefresh, title, body, 25*time.Second)
+	showAlert(cAccent, icSparkles, title, body, 45*time.Second)
 	alertBadge = badge
 	alertActs = nil
 	if popL != nil && popL.vis {
@@ -506,19 +512,12 @@ func updStageExtras(p updPayload) {
 
 func installStaged(it stagedMod) bool {
 	if len(it.body) > 0 {
+		handled, ok := stageInstall(it.id, it.body)
+		if !handled || !ok {
+			return false
+		}
+		// Хеш в dllok.json — только после успешной замены и повторной загрузки.
 		dllApproveFile(it.meta.Filename, it.meta.SHA256)
-		var ok bool
-		switch it.id {
-		case "svetalert":
-			ok = alertInstall(it.body)
-		case "svetguard":
-			ok = guardInstall(it.body)
-		default:
-			return false
-		}
-		if !ok {
-			return false
-		}
 	}
 	modRemember(it.id, it.meta.Version, it.meta.SHA256)
 	modSetVer(it.id, it.meta.Version)
@@ -534,15 +533,24 @@ func installStaged(it stagedMod) bool {
 	return true
 }
 
-func applyStaged(quiet bool) {
+func applyStaged(now time.Time, quiet bool) {
 	items := takeStaged()
 	var later []stagedMod
 	for _, it := range items {
-		if moduleRunning(it.id) && !quiet {
+		if !it.after.IsZero() && now.Before(it.after) {
 			later = append(later, it)
 			continue
 		}
-		installStaged(it)
+		if moduleRunning(it.id) && !quiet {
+			it.after = time.Time{}
+			later = append(later, it)
+			continue
+		}
+		if !installStaged(it) {
+			it.after = now.Add(stagedRetry)
+			later = append(later, it)
+			continue
+		}
 	}
 	for _, it := range later {
 		stageModule(it)
@@ -566,7 +574,7 @@ func modulesTick(now time.Time) {
 	if modTakeLoad("svetguard") {
 		guardLoad()
 	}
-	applyStaged(updQuiet(now))
+	applyStaged(now, updQuiet(now))
 	if alertOK {
 		alertTick()
 	}
@@ -575,7 +583,7 @@ func modulesTick(now time.Time) {
 	}
 }
 
-func openTrustedDLL(path, name string, exports []string) (mod uintptr, fns []uintptr, lock syscall.Handle, errStr string) {
+func openTrustedDLL(path, name string, exports []string) (mod uintptr, fns []uintptr, lock winHandle, errStr string) {
 	if !dllVerifyNamed(path, name) {
 		return 0, nil, 0, tr("файл не прошёл проверку подлинности")
 	}
@@ -584,30 +592,30 @@ func openTrustedDLL(path, name string, exports []string) (mod uintptr, fns []uin
 		return 0, nil, 0, tr("файл не прошёл проверку подлинности")
 	}
 	const loadDir, sys32 = 0x100, 0x800
-	wname, err := syscall.UTF16PtrFromString(path)
+	wname, err := utf16PtrFromString(path)
 	if err != nil {
-		syscall.CloseHandle(h)
+		closeHandle(h)
 		return 0, nil, 0, tr("путь к библиотеке")
 	}
 	m, _, e := pLoadLibraryEx.Call(uintptr(unsafe.Pointer(wname)), 0, loadDir|sys32)
 	runtime.KeepAlive(wname)
 	if m == 0 {
-		syscall.CloseHandle(h)
+		closeHandle(h)
 		return 0, nil, 0, e.Error()
 	}
 	var buf [1024]uint16
 	n, _, _ := pGetModuleFileName.Call(m, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	if !strings.EqualFold(filepath.Clean(syscall.UTF16ToString(buf[:n])), filepath.Clean(path)) {
+	if !strings.EqualFold(filepath.Clean(utf16ToString(buf[:n])), filepath.Clean(path)) {
 		pFreeLibrary.Call(m)
-		syscall.CloseHandle(h)
+		closeHandle(h)
 		return 0, nil, 0, tr("загружена другая библиотека")
 	}
 	fns = make([]uintptr, len(exports))
 	for i, fn := range exports {
-		a, err := syscall.GetProcAddress(syscall.Handle(m), fn)
+		a, err := getProcAddress(winHandle(m), fn)
 		if err != nil {
 			pFreeLibrary.Call(m)
-			syscall.CloseHandle(h)
+			closeHandle(h)
 			return 0, nil, 0, "нет функции " + fn
 		}
 		fns[i] = a
@@ -633,12 +641,12 @@ func mustReadAll(f *os.File) []byte {
 	return b
 }
 
-func lockTrusted(path, name string) (syscall.Handle, bool) {
-	wname, err := syscall.UTF16PtrFromString(path)
+func lockTrusted(path, name string) (winHandle, bool) {
+	wname, err := utf16PtrFromString(path)
 	if err != nil {
 		return 0, false
 	}
-	h, err := syscall.CreateFile(wname, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, syscall.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := createFile(wname)
 	if err != nil {
 		return 0, false
 	}
@@ -646,7 +654,7 @@ func lockTrusted(path, name string) (syscall.Handle, bool) {
 	buf := make([]byte, 64<<10)
 	for {
 		var n uint32
-		e := syscall.ReadFile(h, buf, &n, nil)
+		e := readFile(h, buf, &n)
 		if n > 0 {
 			sum.Write(buf[:n])
 		}
@@ -655,18 +663,18 @@ func lockTrusted(path, name string) (syscall.Handle, bool) {
 		}
 	}
 	if !dllTrustedFile(name, sum.Sum(nil)) {
-		syscall.CloseHandle(h)
+		closeHandle(h)
 		return 0, false
 	}
 	return h, true
 }
 
 func callWide(fn uintptr, s string) uintptr {
-	p, err := syscall.UTF16PtrFromString(s)
+	p, err := utf16PtrFromString(s)
 	if err != nil || fn == 0 {
 		return 0
 	}
-	r, _, _ := syscall.SyscallN(fn, uintptr(unsafe.Pointer(p)))
+	r, _, _ := syscallN(fn, uintptr(unsafe.Pointer(p)))
 	runtime.KeepAlive(p)
 	return r
 }
@@ -675,12 +683,12 @@ func readSnap(fn uintptr) []byte {
 	if fn == 0 {
 		return nil
 	}
-	n, _, _ := syscall.SyscallN(fn, 0, 0)
+	n, _, _ := syscallN(fn, 0, 0)
 	if n <= 0 || n > 1<<20 {
 		return nil
 	}
 	buf := make([]byte, n)
-	got, _, _ := syscall.SyscallN(fn, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	got, _, _ := syscallN(fn, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if got <= 0 || int(got) > len(buf) {
 		return nil
 	}

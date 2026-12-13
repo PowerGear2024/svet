@@ -12,6 +12,7 @@
 //! сразу после этого библиотеку можно выгрузить (FreeLibrary).
 
 mod history;
+mod seal;
 mod jsonutil;
 mod parse;
 mod region;
@@ -26,7 +27,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-pub const FILE_VER: &str = "1.0.0";
+pub const FILE_VER: &str = "1.1.0";
 pub const API: u32 = 1;
 /// Пустой по умолчанию. Можно вписать ключ alerts.in.ua при сборке.
 const BUILTIN_TOKEN: &str = "";
@@ -415,7 +416,7 @@ mod tests {
         assert!(snap.contains("\"active\":true"));
         assert!(snap.contains("\"source\":\"ubilling\""));
         assert!(snap.contains("Закарпатська область"));
-        assert!(snap.contains("\"version\":\"1.0.0\""));
+        assert!(snap.contains("\"version\":\"1.1.0\""));
         assert!(!snap.contains("\"error\":\"x\""));
     }
 

@@ -183,7 +183,11 @@ func drawMini(c canvas) {
 	c.circleA(cx, cy, 17, cWhite, 20)
 	c.borderA(cx-17, cy-17, 34, 34, 17, sc, uint8(90+80*fxGlow()), 1.2)
 	c.blob(cx, cy, 14+6*z, 14+6*z, sc, uint8(math.Min(255, 90+120*fxGlow()+100*z)))
-	c.bolt(cx-8, cy-8.5, 16, cWhite, uint8(ba))
+	miniMark := icZap
+	if in.key == "red" {
+		miniMark = icZapOff
+	}
+	c.mark(miniMark, cx-9, cy-9, 18, cWhite, uint8(ba))
 
 	// текст: крупно — время, мелко — что будет
 	big := in.big

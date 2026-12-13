@@ -106,10 +106,11 @@ func chartBodyH(d mainData) float64 {
 	return chartTopH() + chartGap + float64(chartRowsN(len(d.day)))*chartRowH + chartGap + chartSumH
 }
 
-// drawChartToggle — «Шкала | Коло» справа от вкладок.
+// drawChartToggle — «Шкала | Коло» в области графика, со значками Lucide.
 func drawChartToggle(c canvas, sk skin, x, y, w float64) {
 	labels := []string{tr("Шкала"), tr("Коло")}
 	ids := []string{"ch:bar", "ch:ring"}
+	icons := []iconID{icChartBar, icChartRing}
 	cur := "ch:" + chartMode()
 	c.roundA(x, y, w, 26, 13, cBlack, 50)
 	iw := (w - 6) / 2
@@ -122,7 +123,8 @@ func drawChartToggle(c canvas, sk skin, x, y, w float64) {
 		} else if hover == ids[i] {
 			tc = sk.text
 		}
-		c.text(l, ix, y, iw, 26, 11, fSemibold, tc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+		c.glyph(icons[i], ix+2, y+1, 18, 24, 12, tc)
+		c.text(l, ix+18, y, iw-20, 26, 11, fSemibold, tc, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
 		addHit(&popHits, c, ix, y, iw, 26, ids[i])
 	}
 }

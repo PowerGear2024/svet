@@ -7,12 +7,11 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
-	"syscall"
 	"unsafe"
 )
 
 var (
-	winhttp                 = syscall.NewLazyDLL("winhttp.dll")
+	winhttp                 = newLazyDLL("winhttp.dll")
 	pWinHttpOpen            = winhttp.NewProc("WinHttpOpen")
 	pWinHttpSetTimeouts     = winhttp.NewProc("WinHttpSetTimeouts")
 	pWinHttpSetOption       = winhttp.NewProc("WinHttpSetOption")

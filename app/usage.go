@@ -11,7 +11,6 @@ package main
 import (
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -82,7 +81,7 @@ func loadUsage(days int, now time.Time) usageAgg {
 	apps, sites := map[string]*usageItem{}, map[string]*usageItem{}
 	for i := days - 1; i >= 0; i-- {
 		d := now.AddDate(0, 0, -i)
-		b, _ := os.ReadFile(filepath.Join(cfgDir, "usage", dayKey(d)+".tsv"))
+		b := readUsageFile(filepath.Join(cfgDir, "usage", dayKey(d)+".tsv"))
 		dayTotal := 0
 		var cats [len(usageCats)]int
 		var catH, siteH [len(usageCats)][24]int

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
-	"syscall"
 	"time"
 	"unsafe"
 )
@@ -98,12 +97,12 @@ func moduleOf(addr uintptr) string {
 	}
 	buf := make([]uint16, 260)
 	n := call(pGetModuleFileNameW, h, uintptr(unsafe.Pointer(&buf[0])), 260)
-	return filepath.Base(syscall.UTF16ToString(buf[:n])) + fmt.Sprintf("+0x%X", addr-h)
+	return filepath.Base(utf16ToString(buf[:n])) + fmt.Sprintf("+0x%X", addr-h)
 }
 
 func installExceptionLog() {
 	uiThread = call(pGetCurrentThreadId)
-	call(pSetUnhandledExceptionFilter, syscall.NewCallback(func(ep *exceptionPointers) uintptr {
+	call(pSetUnhandledExceptionFilter, newCallback(func(ep *exceptionPointers) uintptr {
 		if crashFile != nil && ep != nil && ep.Record != nil {
 			r := ep.Record
 			th := "другой поток"

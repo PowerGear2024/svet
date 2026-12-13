@@ -8,7 +8,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"image"
 	"math"
@@ -152,6 +151,7 @@ func main() {
 	}
 
 	exePath, _ = os.Executable()
+	startOldExeCleanup()
 	base, _ := os.UserConfigDir()
 	cfgDir = filepath.Join(base, "SvetUzhgorod")
 	os.MkdirAll(cfgDir, 0755)
@@ -181,7 +181,7 @@ func main() {
 	}
 
 	hInst = call(pGetModuleHandle, 0)
-	cb := syscall.NewCallback(safeWndProc)
+	cb := newCallback(safeWndProc)
 	arrow := call(pLoadCursor, 0, 32512)
 	for _, c := range []struct {
 		name  string
@@ -239,8 +239,7 @@ func main() {
 func S(v float64) int { return int(math.Round(v * scale)) }
 
 func loadJSON(name string, v any) bool {
-	b, err := os.ReadFile(filepath.Join(cfgDir, name))
-	return err == nil && json.Unmarshal(b, v) == nil
+	return readJSONFile(filepath.Join(cfgDir, name), v)
 }
 
 // defaultConfig — настройки нового пользователя.
@@ -251,18 +250,7 @@ func defaultConfig() Config {
 // saveJSON пишет надёжно: сначала во временный файл, потом подменяет целиком —
 // обрыв записи (выключили ноутбук, сбой) не оставит обрезанный файл.
 func saveJSON(name string, v any) {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return
-	}
-	p := filepath.Join(cfgDir, name)
-	tmp := p + ".tmp"
-	if os.WriteFile(tmp, b, 0644) != nil {
-		return
-	}
-	if os.Rename(tmp, p) != nil { // на Windows Rename заменяет файл атомарно
-		os.Remove(tmp)
-	}
+	writeJSONFile(filepath.Join(cfgDir, name), v)
 }
 
 // ---------- загрузка ----------
@@ -412,7 +400,7 @@ func trayUpdate(force bool) {
 	}
 	h, owned := trayIconNow(now)
 	nid.Icon = h
-	u, _ := syscall.UTF16FromString(tip)
+	u, _ := utf16FromString(tip)
 	copy(nid.Tip[:127], u)
 	op := uintptr(NIM_MODIFY)
 	if force {
@@ -654,7 +642,7 @@ func hidePopup() {
 
 // showAlert разворачивает само окно виджета в уведомление (тот же якорь, что у меню).
 // Если меню уже открыто — оно плавно меняет высоту и после закрытия вернётся назад.
-func showAlert(color col, glyph rune, title, body string, autoHide time.Duration) {
+func showAlert(color col, glyph iconID, title, body string, autoHide time.Duration) {
 	alertColor, alertGlyph, alertTitle, alertBody = color, glyph, title, body
 	alertUntil = time.Time{}
 	if autoHide > 0 {
@@ -1022,7 +1010,7 @@ func sameExe(pid uint32) bool {
 	if err != nil {
 		return false
 	}
-	other := strings.ToLower(filepath.Base(syscall.UTF16ToString(buf[:n])))
+	other := strings.ToLower(filepath.Base(utf16ToString(buf[:n])))
 	if strings.EqualFold(other, filepath.Base(me)) {
 		return true
 	}

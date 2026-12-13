@@ -84,7 +84,7 @@ func auroraPanel(c canvas, W, H, R float64, P [3]col) {
 const auY0 = 214.0 // начало содержимого стеклянной плашки
 
 // auroraEnd — нижний край содержимого плашки.
-func auroraEnd(d mainData) float64 { return auY0 + chartBodyH(d) }
+func auroraEnd(d mainData) float64 { return auY0 + scheduleChrome(d) + chartBodyH(d) }
 
 func auroraHeight(d mainData) float64 { return auroraEnd(d) + 40 }
 
@@ -111,7 +111,11 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 	if z > 0 {
 		c.blob(23.5, 32.5, 8, 8, cWhite, uint8(160*z))
 	}
-	c.bolt(16, 25, 15, cWhite, uint8(ba))
+	markID := icZap
+	if d.in.key == "red" {
+		markID = icZapOff
+	}
+	c.mark(markID, 14, 23, 18, cWhite, uint8(ba))
 	// заголовок — кнопка адресов: «Свет · Ужгород» или «Дом · Ужгород» и стрелка вниз
 	title := tr("Свет · ") + cityName()
 	if multiPlaces() {
@@ -151,7 +155,7 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 	// при смене вкладки окно плавно меняет высоту — плашка едет вместе с ним
 	end := auroraEnd(d) + H - auroraHeight(d)
 	sk.card(c, 16, 166, W-32, end-166+8, 14)
-	toggleOnRow := drawMainTabs(c, sk, W)
+	drawMainTabs(c, sk, W)
 
 	x0, xw := 30.0, W-60
 	msg := func(y float64, t string, ok bool) {
@@ -165,6 +169,11 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 	// содержимое вкладки: обрезаем по плашке (окно может ещё расти) и проявляем
 	c.clip(17, 207, W-34, end+8-1-207)
 	y := auY0
+	if scheduleChrome(d) > 0 {
+		tx, tw := chartToggleBox(x0, xw)
+		drawChartToggle(c, sk, tx, y, tw)
+		y += scheduleChrome(d)
+	}
 	switch {
 	case tab == 3:
 		drawAlertTab(c, sk, x0, y, xw)
@@ -192,10 +201,6 @@ func drawAuroraMain(c canvas, sk skin, W, H float64, d mainData) {
 	src := trSrc(d.src)
 	srcCol := sk.dim
 	srcW := W - 44
-	if !toggleOnRow && tab < 2 {
-		drawChartToggle(c, sk, W-16-116, end+8, 116)
-		srcW = W - 44 - 124
-	}
 	switch {
 	case tab == 3:
 		src = alertSourceLine()

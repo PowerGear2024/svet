@@ -6,12 +6,11 @@ package main
 import (
 	"fmt"
 	"math"
-	"syscall"
 	"unsafe"
 )
 
 var (
-	gdiplus               = syscall.NewLazyDLL("gdiplus.dll")
+	gdiplus               = newLazyDLL("gdiplus.dll")
 	pGdiplusStartup       = gdiplus.NewProc("GdiplusStartup")
 	pGdipCreateFromHDC    = gdiplus.NewProc("GdipCreateFromHDC")
 	pGdipDeleteGraphics   = gdiplus.NewProc("GdipDeleteGraphics")
@@ -150,7 +149,6 @@ const (
 	fSemibold = 600
 	fBold     = 700
 	uiFace    = "Segoe UI"
-	iconFace  = "Segoe MDL2 Assets"
 )
 
 func (c canvas) textF(s string, x, y, w, h float64, face string, size float64, weight int, cl col, flags uintptr) {
@@ -165,34 +163,13 @@ func (c canvas) text(s string, x, y, w, h, size float64, weight int, cl col, fla
 	c.textF(s, x, y, w, h, uiFace, size, weight, cl, flags)
 }
 
-// glyph — значок из Segoe MDL2 Assets по центру прямоугольника.
-func (c canvas) glyph(code rune, x, y, w, h, size float64, cl col) {
-	c.textF(string(code), x, y, w, h, iconFace, size, fRegular, cl, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
-}
-
-// Значки Segoe MDL2 Assets.
-const (
-	icSettings = ''
-	icRefresh  = ''
-	icChevron  = ''
-	icBack     = ''
-	icPin      = '\uE718'
-	icPinned   = '\uE840'
-	icBattery  = '\uE83F'
-	icClose    = ''
-	icWarning  = ''
-	icCheck    = ''
-	icCalendar = ''
-	icPower    = ''
-	icSearch   = '\uE721'
-)
-
 // ---------- градиенты, свечение, дуги ----------
 
 var (
 	pGdipCreateLineBrush         = gdiplus.NewProc("GdipCreateLineBrush")
 	pGdipSetLinePresetBlend      = gdiplus.NewProc("GdipSetLinePresetBlend")
 	pGdipAddPathEllipse          = gdiplus.NewProc("GdipAddPathEllipse")
+	pGdipFillPolygon             = gdiplus.NewProc("GdipFillPolygon")
 	pGdipCreatePathGradientPath  = gdiplus.NewProc("GdipCreatePathGradientFromPath")
 	pGdipSetPathGradientCenter   = gdiplus.NewProc("GdipSetPathGradientCenterColor")
 	pGdipSetPathGradientSurround = gdiplus.NewProc("GdipSetPathGradientSurroundColorsWithCount")
@@ -292,19 +269,6 @@ func (c canvas) measure(s string, size float64, weight int) float64 {
 	call(pSelectObject, c.dc, font(uiFace, size, weight))
 	call(pDrawText, c.dc, wptr(s), ^uintptr(0), uintptr(unsafe.Pointer(&r)), DT_SINGLELINE|DT_NOPREFIX|0x400 /*DT_CALCRECT*/)
 	return float64(r.Right-r.Left) / scale
-}
-
-var pGdipFillPolygon = gdiplus.NewProc("GdipFillPolygon")
-
-// bolt — молния-логотип векторно, левый верхний угол (x,y), сторона size.
-func (c canvas) bolt(x, y, size float64, cl col, a uint8) {
-	pts := []pointF{}
-	for _, p := range [][2]float64{{0.560, 0.020}, {0.110, 0.600}, {0.430, 0.600}, {0.330, 0.980}, {0.890, 0.385}, {0.565, 0.385}, {0.760, 0.020}} {
-		pts = append(pts, pointF{float32(px(x + p[0]*size)), float32(px(y + p[1]*size))})
-	}
-	b := c.brush(cl, a)
-	call(pGdipFillPolygon, c.g, b, uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts)), 0)
-	call(pGdipDeleteBrush, b)
 }
 
 var (

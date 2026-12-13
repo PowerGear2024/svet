@@ -172,21 +172,7 @@ pub fn save(path: &Path, store: &Store) {
     let mut clean = store.clone();
     normalize(&mut clean);
     let body = render_store(&clean);
-    let tmp = path.with_extension("json.tmp");
-    let write = (|| {
-        let mut f = fs::File::create(&tmp)?;
-        use std::io::Write;
-        f.write_all(body.as_bytes())?;
-        f.sync_all()?;
-        Ok::<(), std::io::Error>(())
-    })();
-    if write.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return;
-    }
-    if fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
+    let _ = crate::seal::write_store(path, body.as_bytes());
 }
 
 fn render_store(store: &Store) -> String {
@@ -213,7 +199,10 @@ fn render_store(store: &Store) -> String {
 }
 
 pub fn load(path: &Path) -> Store {
-    let text = fs::read_to_string(path).unwrap_or_default();
+    let text = match crate::seal::read_store(path, crate::seal::Kind::Json) {
+        crate::seal::Read::Data { bytes, .. } => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => return Store::default(),
+    };
     let Ok(v) = parse_obj(&text) else { return Store::default() };
     v
 }
@@ -449,14 +438,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("svetguard-json-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         let path = dir.join("guard_devices.json");
         save(&path, &s);
-        let raw = fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("AA:BB:CC:DD:EE:01"));
-        assert_eq!(raw.matches("AA:BB:CC:DD:EE:01").count(), 1);
-        assert!(raw.contains("3C:22:FB:00:00:09"));
-        assert!(!raw.contains("not-a-mac"));
-        assert!(raw.contains(r#"Zoom \"A\"\\x"#) || raw.contains("Zoom \\\"A\\\"\\\\x"));
-        assert!(!raw[..raw.len() - 1].contains('\n'), "внутри JSON нет сырого перевода строки");
+        let raw = fs::read(&path).unwrap();
+        assert!(raw.starts_with(b"SVETENC1"), "на диске зашифрованный конверт");
+        assert!(!raw.windows(17).any(|w| w == b"AA:BB:CC:DD:EE:01"));
+        assert!(!raw.windows(8).any(|w| w == b"\"known\""));
         let loaded = load(&path);
+        assert_eq!(loaded.known.iter().filter(|m| m.as_str() == "AA:BB:CC:DD:EE:01").count(), 1);
         assert_eq!(loaded.known, vec!["AA:BB:CC:DD:EE:01".to_string()]);
         assert_eq!(loaded.hidden, vec!["3C:22:FB:00:00:09".to_string()]);
         assert_eq!(loaded.access[0].app, "Zoom \"A\"\\x");
@@ -465,7 +452,7 @@ mod tests {
         let snap = snapshot_json(&loaded, &[dev], 10, 0, false, false, "кавычка \" и \\");
         assert!(snap.contains("Приватний MAC"));
         assert!(snap.contains(r#"кавычка \" и \\"#));
-        assert!(snap.contains("\"version\":\"1.1.0\""));
+        assert!(snap.contains("\"version\":\"1.2.0\""));
         let _ = fs::remove_dir_all(dir);
     }
 

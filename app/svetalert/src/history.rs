@@ -118,16 +118,14 @@ pub fn save(path: &Path, h: &Hist) {
         crate::jsonutil::json_escape(&h.region),
         items
     );
-    let tmp = path.with_extension("json.new");
-    if fs::write(&tmp, body).is_ok() {
-        if fs::rename(&tmp, path).is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-    }
+    let _ = crate::seal::write_store(path, body.as_bytes());
 }
 
 pub fn load(path: &Path) -> Hist {
-    let text = fs::read_to_string(path).unwrap_or_default();
+    let text = match crate::seal::read_store(path, crate::seal::Kind::Json) {
+        crate::seal::Read::Data { bytes, .. } => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => return Hist::default(),
+    };
     let v = match crate::jsonutil::parse_json(&text) {
         Ok(v) => v,
         Err(_) => return Hist::default(),
@@ -191,6 +189,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("svetalert-hist-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         let path = dir.join("alert_history.json");
         save(&path, &h);
+        let sealed = fs::read(&path).unwrap();
+        assert!(sealed.starts_with(b"SVETENC1"));
+        assert!(!sealed.windows(7).any(|w| w == b"kharkiv"));
         let loaded = load(&path);
         assert_eq!(loaded.region, "kharkiv");
         assert_eq!(loaded.items.len(), 1);

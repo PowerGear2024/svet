@@ -7,14 +7,15 @@
 //! Первый осмотр сети запоминается как база, без тревоги. Новые MAC после неё
 //! приходят в снимке со статусом "new".
 //!
-//! Строка версии файла — `FILE_VER` (1.1.0): она же в снимке JSON и в ресурсе DLL.
-//! `svetguard_version` возвращает поколение ABI, не эту строку: живой Свет.exe 2.11
+//! Строка версии файла — `FILE_VER` (1.2.0): она же в снимке JSON и в ресурсе DLL.
+//! `svetguard_version` возвращает поколение ABI, не эту строку: живой Свет.exe 2.12
 //! принимает только значение 1.
 //!
 //! `svetguard_shutdown` не возвращается, пока фоновый поток не вышел. После этого
 //! библиотеку можно выгрузить (`FreeLibrary`) и загрузить снова.
 
 mod consent;
+mod seal;
 mod lan;
 mod oui;
 mod store;
@@ -27,7 +28,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 use store::{classify, hide_device, mark_known, observe_access, snapshot_json, Device, Store};
 
-pub const FILE_VER: &str = "1.1.0";
+pub const FILE_VER: &str = "1.2.0";
 pub const API: u32 = 1;
 
 struct Live {
@@ -209,8 +210,8 @@ fn act(mac: &str, known: bool) {
     persist(&mut g);
 }
 
-/// Поколение C ABI. Свет.exe 2.11 грузит модуль только если здесь 1.
-/// Номер 1.1.0 — это [`FILE_VER`] в JSON-снимке, а не это число.
+/// Поколение C ABI. Свет.exe 2.12 грузит модуль только если здесь 1.
+/// Номер 1.2.0 — это [`FILE_VER`] в JSON-снимке, а не это число.
 #[no_mangle]
 pub extern "system" fn svetguard_version() -> u32 {
     API
@@ -308,7 +309,7 @@ mod tests {
         let got = svetguard_get_snapshot(buf.as_mut_ptr(), n);
         assert_eq!(got, n);
         let snap = String::from_utf8(buf.clone()).expect("utf-8");
-        assert!(snap.contains("\"version\":\"1.1.0\""));
+        assert!(snap.contains("\"version\":\"1.2.0\""));
         assert!(snap.contains("\"api\":1"));
         let short = svetguard_get_snapshot(buf.as_mut_ptr(), n - 1);
         assert_eq!(short, n);
