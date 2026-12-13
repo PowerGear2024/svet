@@ -262,6 +262,21 @@ func (c canvas) circleA(cx, cy, r float64, cl col, a uint8) {
 	call(pGdipDeleteBrush, b)
 }
 
+var pGdipDrawArc = gdiplus.NewProc("GdipDrawArc")
+
+// arc — дуга окружности. Угол 0 — это 3 часа, дальше по часовой (как в GDI+).
+func (c canvas) arc(cx, cy, r, start, sweep, width float64, cl col, a uint8) {
+	if sweep <= 0 || r <= 0 {
+		return
+	}
+	var pen uintptr
+	call(pGdipCreatePen1, cl.argb(a), f32(px(width)), 2, uintptr(unsafe.Pointer(&pen)))
+	call(pGdipSetPenStartCap, pen, 0) // плоские торцы, иначе соседние сектора слипаются
+	call(pGdipSetPenEndCap, pen, 0)
+	call(pGdipDrawArc, c.g, pen, f32(px(cx-r)), f32(px(cy-r)), f32(px(2*r)), f32(px(2*r)), f32(start), f32(sweep))
+	call(pGdipDeletePen, pen)
+}
+
 func (c canvas) borderA(x, y, w, h, r float64, cl col, a uint8, width float64) {
 	p := c.path(x, y, w, h, r)
 	var pen uintptr

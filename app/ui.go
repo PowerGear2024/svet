@@ -17,7 +17,7 @@ const (
 	alertH    = 146.0
 	settingsH = 640.0
 	noticeH   = 180.0 // уведомление внутри того же окна, что и меню
-	appVer    = "2.8"
+	appVer    = "2.9"
 )
 
 const (
@@ -208,16 +208,16 @@ func gather(now time.Time) mainData {
 			d.changed = dd.Changed[q]
 			d.odd = dd.Odd
 			if q != "" {
-				d.day, d.hasDay = dd.Q[q], true
-				if tab == 0 { // прошедшие отключения не показываем
+				d.day, d.hasDay = mergeIv(append([]Interval(nil), dd.Q[q]...)), true
+				if tab == 0 { // для подписи «больше отключений нет», шкала показывает сутки целиком
 					nm := now.Hour()*60 + now.Minute()
-					var left []Interval
+					left := 0
 					for _, iv := range d.day {
 						if iv.B > nm {
-							left = append(left, iv)
+							left++
 						}
 					}
-					d.day, d.past = left, len(left) < len(dd.Q[q])
+					d.past = left == 0 && len(d.day) > 0
 				}
 			}
 		}
@@ -433,8 +433,8 @@ func drawDropdown(c canvas, sk skin, q string, W, H float64) {
 
 // ---------- настройки ----------
 
-// settingsContentH — высота всех разделов настроек (3 раздела, 14 строк).
-const settingsContentH = 3*(22+12) + 19*44.0
+// settingsContentH — высота всех разделов настроек (3 раздела, 20 строк).
+const settingsContentH = 3*(22+12) + 20*44.0
 
 // settingsHeight — сколько влезает: не выше settingsH и экрана; остальное прокручивается.
 func settingsHeight() float64 {
@@ -557,7 +557,7 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 		}
 	}
 
-	r := section(tr("Адрес"), 2)
+	r := section(tr("Адрес"), 3)
 	label(r, tr("Название"), "")
 	{ // кнопка-название: щелчок — следующее название из списка
 		nm := placeName() + "  ↻"
@@ -582,6 +582,9 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 		c.glyph(icChevron, bx+bw-22, by, 16, 30, 8, sk.sub)
 		addHit(&popHits, c, x0, r, cw, rh, "citypick")
 	}
+	r += rh
+	c.marquee(tr("Отображение графика"), x0+14, r, cw-168, rh, 12, fRegular, sk.text, DT_SINGLELINE|DT_VCENTER)
+	segmented(r, 148, []string{tr("Шкала"), tr("Коло")}, []string{"ch:bar", "ch:ring"}, "ch:"+chartMode())
 
 	r = section(tr("Уведомления"), 8)
 	label(r, tr("Предупреждать об отключении"), tr("Окно со звуком заранее"))
@@ -967,6 +970,8 @@ func click(hwnd uintptr, id string) {
 		}
 	case strings.HasPrefix(id, "cp:"):
 		save(func() { cfg.ChargePct, _ = strconv.Atoi(id[3:]) })
+	case id == "ch:bar" || id == "ch:ring":
+		setChart(id[3:])
 	case id == "tab0":
 		switchTab(0)
 	case id == "tab1":

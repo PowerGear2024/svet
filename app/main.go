@@ -65,6 +65,8 @@ type Config struct {
 	// Sound — звук уведомлений: off | soft | loud; Quiet — тихие часы 23:00–07:00 без звука.
 	Sound string `json:"sound"`
 	Quiet bool   `json:"quiet"`
+	// Chart — вид графика на сегодня и завтра: bar (шкала) или ring (коло).
+	Chart string `json:"chart"`
 	// NoAutoUpdate — не ставить обновления автоматически (только сообщать и кнопкой).
 	NoAutoUpdate bool `json:"no_auto_update"`
 	// UpdNotified — о какой версии уже сообщили (чтобы не повторять).

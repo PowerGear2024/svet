@@ -75,7 +75,11 @@ func runSnapshot(dir string, args []string) {
 			renderPNG(S(popupW), S(popupHeight()), drawPopup, R, true, filepath.Join(dir, th+"_"+name))
 		}
 		view, tab, dropOpen = "main", 0, false
+		cfg.Chart = "bar"
 		shot("1_today.png")
+		cfg.Chart = "ring"
+		shot("1c_ring.png")
+		cfg.Chart = "bar"
 		{ // сколько стоит кадр: для 60 кадров/с нужно меньше 16 мс
 			perf := func(w, h int, draw func(canvas), r float64) time.Duration {
 				s := getSurf(9, w, h)
