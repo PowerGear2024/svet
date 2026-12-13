@@ -110,6 +110,13 @@ func dllSources() []string {
 	if exePath != "" {
 		src = append(src, filepath.Join(filepath.Dir(exePath), "svetstat.dll"))
 	}
+	// Уже установленная библиотека в основной папке данных: пробный запуск --selftest
+	// идёт в update\selftest, где её нет, а рядом со скачанным Svet-X.exe её тоже нет.
+	// Без этого самопроверка зависела от скачивания с GitHub (и падала, если релиза
+	// с этой версией ещё нет или нет сети). Подлинность всё равно проверяется по хешу.
+	if base, err := os.UserConfigDir(); err == nil {
+		src = append(src, filepath.Join(base, "SvetUzhgorod", "svetstat.dll"))
+	}
 	if d := os.Getenv("SVET_UPDATE_DIR"); d != "" {
 		src = append(src, filepath.Join(d, "svetstat.dll"))
 	}

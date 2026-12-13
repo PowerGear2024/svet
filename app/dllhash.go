@@ -2,4 +2,4 @@ package main
 
 // Контрольная сумма svetstat.dll, встроенная в программу при сборке (см. build.sh).
 // По ней программа проверяет скачанную библиотеку: совпал SHA-256 — библиотека подлинная.
-var dllSHA = "de110521f5486d4040b6f55601fab6b66c88499fa8eefa90cbbceec69d5ede53"
+var dllSHA = "e908b21a5d12f8248a84689e7c9f6ef09f68dc76dd14673eff73231e945c00f9"

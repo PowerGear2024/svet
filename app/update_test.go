@@ -44,8 +44,8 @@ func TestDLLNeedsUpdate(t *testing.T) {
 	}
 }
 
-func TestVersionsAre212(t *testing.T) {
-	if appVer != "2.12" {
+func TestVersionsAre213(t *testing.T) {
+	if appVer != "2.13" {
 		t.Fatal("app", appVer)
 	}
 }
@@ -104,7 +104,7 @@ func TestRemoveOldExeCyrillicAndBusy(t *testing.T) {
 	}
 }
 
-func TestVersionsAre212Rest(t *testing.T) {
+func TestVersionsAre213Rest(t *testing.T) {
 	checkRC := func(rc, text, quad string) {
 		b, err := os.ReadFile(rc)
 		if err != nil {
