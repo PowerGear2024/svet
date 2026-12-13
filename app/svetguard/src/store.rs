@@ -38,11 +38,29 @@ pub struct LiveUse {
     pub kind: String,
 }
 
+pub fn normalize(store: &mut Store) {
+    canon_macs(&mut store.known);
+    canon_macs(&mut store.hidden);
+    store.known.retain(|m| !store.hidden.iter().any(|h| h == m));
+}
+
+fn canon_macs(list: &mut Vec<String>) {
+    let mut out = Vec::new();
+    for s in list.drain(..) {
+        let m = norm_mac(&s);
+        if m.is_empty() || out.iter().any(|e| e == &m) {
+            continue;
+        }
+        out.push(m);
+    }
+    *list = out;
+}
+
 pub fn classify(store: &mut Store, seen: &[(String, String)]) -> Vec<Device> {
     if !store.baseline {
         for (mac, _) in seen {
             let m = norm_mac(mac);
-            if store.hidden.iter().any(|h| h == &m) {
+            if m.is_empty() || store.hidden.iter().any(|h| h == &m) {
                 continue;
             }
             if !store.known.iter().any(|k| k == &m) {
@@ -51,10 +69,13 @@ pub fn classify(store: &mut Store, seen: &[(String, String)]) -> Vec<Device> {
         }
         store.baseline = true;
     }
-    let mut out = Vec::new();
+    let mut out: Vec<Device> = Vec::new();
     for (mac, ip) in seen {
         let m = norm_mac(mac);
-        if store.hidden.iter().any(|h| h == &m) {
+        if m.is_empty() || store.hidden.iter().any(|h| h == &m) {
+            continue;
+        }
+        if out.iter().any(|d| d.mac == m) {
             continue;
         }
         let status = if store.known.iter().any(|k| k == &m) { "known" } else { "new" };
@@ -66,6 +87,9 @@ pub fn classify(store: &mut Store, seen: &[(String, String)]) -> Vec<Device> {
 
 pub fn mark_known(store: &mut Store, mac: &str) {
     let m = norm_mac(mac);
+    if m.is_empty() {
+        return;
+    }
     store.hidden.retain(|h| h != &m);
     if !store.known.iter().any(|k| k == &m) {
         store.known.push(m);
@@ -75,6 +99,9 @@ pub fn mark_known(store: &mut Store, mac: &str) {
 
 pub fn hide_device(store: &mut Store, mac: &str) {
     let m = norm_mac(mac);
+    if m.is_empty() {
+        return;
+    }
     store.known.retain(|k| k != &m);
     if !store.hidden.iter().any(|h| h == &m) {
         store.hidden.push(m);
@@ -120,13 +147,16 @@ pub fn live_from_keys(kind: &str, keys: &[(String, u64, u64)]) -> Vec<LiveUse> {
     out
 }
 
-fn esc(s: &str) -> String {
-    let mut o = String::new();
+pub fn json_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
-            c if c < ' ' => o.push(' '),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
             c => o.push(c),
         }
     }
@@ -135,10 +165,33 @@ fn esc(s: &str) -> String {
 
 pub fn save(path: &Path, store: &Store) {
     if let Some(dir) = path.parent() {
-        let _ = fs::create_dir_all(dir);
+        if fs::create_dir_all(dir).is_err() {
+            return;
+        }
     }
-    let known = store.known.iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(",");
-    let hidden = store.hidden.iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(",");
+    let mut clean = store.clone();
+    normalize(&mut clean);
+    let body = render_store(&clean);
+    let tmp = path.with_extension("json.tmp");
+    let write = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        use std::io::Write;
+        f.write_all(body.as_bytes())?;
+        f.sync_all()?;
+        Ok::<(), std::io::Error>(())
+    })();
+    if write.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return;
+    }
+    if fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+fn render_store(store: &Store) -> String {
+    let known = store.known.iter().map(|s| format!("\"{}\"", json_escape(s))).collect::<Vec<_>>().join(",");
+    let hidden = store.hidden.iter().map(|s| format!("\"{}\"", json_escape(s))).collect::<Vec<_>>().join(",");
     let mut access = String::new();
     for (i, a) in store.access.iter().enumerate() {
         if i > 0 {
@@ -146,18 +199,17 @@ pub fn save(path: &Path, store: &Store) {
         }
         access.push_str(&format!(
             r#"{{"app":"{}","kind":"{}","start":{},"end":{}}}"#,
-            esc(&a.app), esc(&a.kind), a.start, a.end
+            json_escape(&a.app),
+            json_escape(&a.kind),
+            a.start,
+            a.end
         ));
     }
-    let body = format!(
+    format!(
         "{{\"baseline\":{},\"known\":[{known}],\"hidden\":[{hidden}],\"date\":\"{}\",\"access\":[{access}]}}\n",
         if store.baseline { "true" } else { "false" },
-        esc(&store.date)
-    );
-    let tmp = path.with_extension("json.new");
-    if fs::write(&tmp, body).is_ok() && fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(tmp);
-    }
+        json_escape(&store.date)
+    )
 }
 
 pub fn load(path: &Path) -> Store {
@@ -166,48 +218,88 @@ pub fn load(path: &Path) -> Store {
     v
 }
 
-fn parse_obj(text: &str) -> Result<Store, ()> {
-    // свой маленький разбор, чтобы не тащить парсер из другой библиотеки
-    fn find_str_array(text: &str, key: &str) -> Vec<String> {
-        let pat = format!("\"{key}\"");
-        let Some(i) = text.find(&pat) else { return Vec::new() };
-        let rest = &text[i + pat.len()..];
-        let Some(b) = rest.find('[') else { return Vec::new() };
-        let Some(e) = rest[b..].find(']') else { return Vec::new() };
-        let inner = &rest[b + 1..b + e];
-        let mut out = Vec::new();
-        let mut cur = String::new();
-        let mut in_s = false;
-        let mut esc = false;
-        for c in inner.chars() {
-            if in_s {
-                if esc {
-                    cur.push(c);
-                    esc = false;
-                } else if c == '\\' {
-                    esc = true;
-                } else if c == '"' {
-                    out.push(std::mem::take(&mut cur));
-                    in_s = false;
-                } else {
-                    cur.push(c);
+/// JSON-строка с позиции открывающей кавычки. Возвращает текст и сколько байт съедено.
+fn parse_json_str(s: &str) -> Option<(String, usize)> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'"') {
+        return None;
+    }
+    let mut o = String::new();
+    let mut i = 1usize;
+    while i < b.len() {
+        match b[i] {
+            b'"' => return Some((o, i + 1)),
+            b'\\' => {
+                i += 1;
+                if i >= b.len() {
+                    return None;
                 }
-            } else if c == '"' {
-                in_s = true;
+                match b[i] {
+                    b'"' => o.push('"'),
+                    b'\\' => o.push('\\'),
+                    b'/' => o.push('/'),
+                    b'n' => o.push('\n'),
+                    b'r' => o.push('\r'),
+                    b't' => o.push('\t'),
+                    b'b' => o.push('\u{0008}'),
+                    b'f' => o.push('\u{000c}'),
+                    b'u' => {
+                        if i + 4 >= b.len() {
+                            return None;
+                        }
+                        let hex = std::str::from_utf8(&b[i + 1..i + 5]).ok()?;
+                        let v = u32::from_str_radix(hex, 16).ok()?;
+                        o.push(char::from_u32(v)?);
+                        i += 4;
+                    }
+                    _ => return None,
+                }
+                i += 1;
+            }
+            _ => {
+                let ch = s[i..].chars().next()?;
+                o.push(ch);
+                i += ch.len_utf8();
             }
         }
-        out
     }
+    None
+}
+
+fn find_str_array(text: &str, key: &str) -> Vec<String> {
+    let pat = format!("\"{key}\"");
+    let Some(i) = text.find(&pat) else { return Vec::new() };
+    let rest = &text[i + pat.len()..];
+    let Some(b) = rest.find('[') else { return Vec::new() };
+    let mut inner = &rest[b + 1..];
+    let mut out = Vec::new();
+    loop {
+        inner = inner.trim_start();
+        if inner.is_empty() || inner.starts_with(']') {
+            break;
+        }
+        if inner.starts_with(',') {
+            inner = &inner[1..];
+            continue;
+        }
+        let Some((s, n)) = parse_json_str(inner) else { break };
+        out.push(s);
+        inner = &inner[n..];
+    }
+    out
+}
+
+fn parse_obj(text: &str) -> Result<Store, ()> {
     let baseline = text.contains("\"baseline\":true") || text.contains("\"baseline\": true");
     let date = {
         let key = "\"date\"";
-        text.find(key).and_then(|i| {
-            let rest = &text[i + key.len()..];
-            let q1 = rest.find('"')?;
-            let rest = &rest[q1 + 1..];
-            let q2 = rest.find('"')?;
-            Some(rest[..q2].to_string())
-        }).unwrap_or_default()
+        text.find(key)
+            .and_then(|i| {
+                let rest = &text[i + key.len()..];
+                let q = rest.find('"')?;
+                parse_json_str(&rest[q..]).map(|(s, _)| s)
+            })
+            .unwrap_or_default()
     };
     let mut access = Vec::new();
     if let Some(i) = text.find("\"access\"") {
@@ -227,17 +319,17 @@ fn parse_obj(text: &str) -> Result<Store, ()> {
             }
         }
     }
-    Ok(Store { baseline, known: find_str_array(text, "known"), hidden: find_str_array(text, "hidden"), date, access })
+    let mut store = Store { baseline, known: find_str_array(text, "known"), hidden: find_str_array(text, "hidden"), date, access };
+    normalize(&mut store);
+    Ok(store)
 }
 
 fn grab(obj: &str, key: &str) -> String {
     let pat = format!("\"{key}\"");
     let Some(i) = obj.find(&pat) else { return String::new() };
     let rest = &obj[i + pat.len()..];
-    let Some(q1) = rest.find('"') else { return String::new() };
-    let rest = &rest[q1 + 1..];
-    let Some(q2) = rest.find('"') else { return String::new() };
-    rest[..q2].to_string()
+    let Some(q) = rest.find('"') else { return String::new() };
+    parse_json_str(&rest[q..]).map(|(s, _)| s).unwrap_or_default()
 }
 
 fn grab_num(obj: &str, key: &str) -> i64 {
@@ -263,7 +355,10 @@ pub fn snapshot_json(store: &Store, devices: &[Device], now: i64, midnight: i64,
         let sec = if a.end == 0 { (now - a.start).max(0) } else { (a.end - a.start).max(0) };
         access.push_str(&format!(
             r#"{{"app":"{}","kind":"{}","start":"{}","end":"{}","sec":{sec}}}"#,
-            esc(&a.app), esc(&a.kind), hhmm(a.start, midnight), esc(&end)
+            json_escape(&a.app),
+            json_escape(&a.kind),
+            json_escape(&hhmm(a.start, midnight)),
+            json_escape(&end)
         ));
     }
     let mut devs = String::new();
@@ -273,12 +368,16 @@ pub fn snapshot_json(store: &Store, devices: &[Device], now: i64, midnight: i64,
         }
         devs.push_str(&format!(
             r#"{{"ip":"{}","mac":"{}","vendor":"{}","status":"{}"}}"#,
-            esc(&d.ip), esc(&d.mac), esc(&d.vendor), esc(&d.status)
+            json_escape(&d.ip),
+            json_escape(&d.mac),
+            json_escape(&d.vendor),
+            json_escape(&d.status)
         ));
     }
     format!(
-        r#"{{"ok":{ok},"version":"1.0.0","api":1,"cam":{cam},"mic":{mic},"error":"{}","access":[{access}],"devices":[{devs}]}}"#,
-        esc(err),
+        r#"{{"ok":{ok},"version":"{ver}","api":1,"cam":{cam},"mic":{mic},"error":"{}","access":[{access}],"devices":[{devs}]}}"#,
+        json_escape(err),
+        ver = crate::FILE_VER,
         ok = if err.is_empty() { "true" } else { "false" },
         cam = if cam { "true" } else { "false" },
         mic = if mic { "true" } else { "false" },
@@ -332,6 +431,53 @@ mod tests {
         let snap = snapshot_json(&loaded, &[], 1_400, 0, false, false, "");
         assert!(snap.contains("Zoom"));
         assert!(snap.contains("\"ok\":true"));
+        assert!(snap.contains(&format!("\"version\":\"{}\"", crate::FILE_VER)));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn json_escape_roundtrip_and_unique_macs() {
+        assert_eq!(json_escape("a\"b\\c\n\r\t\u{0001}"), "a\\\"b\\\\c\\n\\r\\t\\u0001");
+        assert_eq!(json_escape("Камера"), "Камера");
+        let mut s = Store::default();
+        s.baseline = true;
+        s.date = "2026-12-13".into();
+        s.known = vec!["aa:bb:cc:dd:ee:01".into(), "AA:BB:CC:DD:EE:01".into(), "not-a-mac".into()];
+        s.hidden = vec!["3c:22:fb:00:00:09".into(), "3C:22:FB:00:00:09".into()];
+        s.access.push(Access { app: "Zoom \"A\"\\x".into(), kind: "mic".into(), start: 5, end: 9 });
+        s.access.push(Access { app: "Ім'я\nпроги".into(), kind: "cam".into(), start: 1, end: 2 });
+        let dir = std::env::temp_dir().join(format!("svetguard-json-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let path = dir.join("guard_devices.json");
+        save(&path, &s);
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("AA:BB:CC:DD:EE:01"));
+        assert_eq!(raw.matches("AA:BB:CC:DD:EE:01").count(), 1);
+        assert!(raw.contains("3C:22:FB:00:00:09"));
+        assert!(!raw.contains("not-a-mac"));
+        assert!(raw.contains(r#"Zoom \"A\"\\x"#) || raw.contains("Zoom \\\"A\\\"\\\\x"));
+        assert!(!raw[..raw.len() - 1].contains('\n'), "внутри JSON нет сырого перевода строки");
+        let loaded = load(&path);
+        assert_eq!(loaded.known, vec!["AA:BB:CC:DD:EE:01".to_string()]);
+        assert_eq!(loaded.hidden, vec!["3C:22:FB:00:00:09".to_string()]);
+        assert_eq!(loaded.access[0].app, "Zoom \"A\"\\x");
+        assert_eq!(loaded.access[1].app, "Ім'я\nпроги");
+        let dev = Device { ip: "192.168.0.2".into(), mac: "02:00:00:00:00:01".into(), vendor: "Приватний MAC".into(), status: "new".into() };
+        let snap = snapshot_json(&loaded, &[dev], 10, 0, false, false, "кавычка \" и \\");
+        assert!(snap.contains("Приватний MAC"));
+        assert!(snap.contains(r#"кавычка \" и \\"#));
+        assert!(snap.contains("\"version\":\"1.1.0\""));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn private_vendor_on_new_device() {
+        let mut s = Store { baseline: true, ..Store::default() };
+        let devs = classify(&mut s, &[("02:aa:bb:cc:dd:ee".into(), "192.168.1.15".into())]);
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].mac, "02:AA:BB:CC:DD:EE");
+        assert_eq!(devs[0].vendor, "Приватний MAC");
+        assert_eq!(devs[0].status, "new");
+        mark_known(&mut s, "not a mac");
+        assert!(s.known.is_empty());
     }
 }

@@ -7,7 +7,12 @@
 //! Первый осмотр сети запоминается как база, без тревоги. Новые MAC после неё
 //! приходят в снимке со статусом "new".
 //!
-//! svetguard_shutdown не возвращается, пока фоновый поток не вышел.
+//! Строка версии файла — `FILE_VER` (1.1.0): она же в снимке JSON и в ресурсе DLL.
+//! `svetguard_version` возвращает поколение ABI, не эту строку: живой Свет.exe 2.11
+//! принимает только значение 1.
+//!
+//! `svetguard_shutdown` не возвращается, пока фоновый поток не вышел. После этого
+//! библиотеку можно выгрузить (`FreeLibrary`) и загрузить снова.
 
 mod consent;
 mod lan;
@@ -22,6 +27,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 use store::{classify, hide_device, mark_known, observe_access, snapshot_json, Device, Store};
 
+pub const FILE_VER: &str = "1.1.0";
 pub const API: u32 = 1;
 
 struct Live {
@@ -35,20 +41,22 @@ struct Live {
     mic: bool,
 }
 
+fn blank_live() -> Live {
+    Live {
+        dir: String::new(),
+        today: String::new(),
+        midnight: 0,
+        store: Store::default(),
+        devices: Vec::new(),
+        snap: snapshot_json(&Store::default(), &[], 0, 0, false, false, ""),
+        cam: false,
+        mic: false,
+    }
+}
+
 fn live() -> &'static Mutex<Live> {
     static L: OnceLock<Mutex<Live>> = OnceLock::new();
-    L.get_or_init(|| {
-        Mutex::new(Live {
-            dir: String::new(),
-            today: String::new(),
-            midnight: 0,
-            store: Store::default(),
-            devices: Vec::new(),
-            snap: snapshot_json(&Store::default(), &[], 0, 0, false, false, ""),
-            cam: false,
-            mic: false,
-        })
-    })
+    L.get_or_init(|| Mutex::new(blank_live()))
 }
 
 fn lock_live() -> std::sync::MutexGuard<'static, Live> {
@@ -73,10 +81,11 @@ pub fn join_worker(stop: &AtomicBool, handle: &mut Option<JoinHandle<()>>) {
     }
 }
 
-fn persist(g: &Live) {
+fn persist(g: &mut Live) {
     if g.dir.is_empty() {
         return;
     }
+    store::normalize(&mut g.store);
     store::save(&std::path::PathBuf::from(&g.dir).join("guard_devices.json"), &g.store);
 }
 
@@ -99,7 +108,7 @@ fn poll_once() {
     g.cam = cam;
     g.mic = mic;
     g.snap = snapshot_json(&g.store, &g.devices, now, g.midnight, cam, mic, "");
-    persist(&g);
+    persist(&mut g);
 }
 
 fn sample() -> (Vec<(String, u64, u64)>, Vec<(String, u64, u64)>, Vec<(String, String)>) {
@@ -137,12 +146,13 @@ fn clock(now: i64) -> (String, i64) {
     }
 }
 
-fn spawn_worker() {
+/// Останавливает поток и дожидается его, не отпуская слот: параллельный init
+/// не запустит второй поток, пока этот не выйдет.
+fn stop_worker() {
     let g = gate();
-    g.stop.store(false, Ordering::SeqCst);
-    let gen = g.gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let handle = std::thread::spawn(move || worker(gen));
-    *g.join.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    let mut slot = g.join.lock().unwrap_or_else(|e| e.into_inner());
+    g.gen.fetch_add(1, Ordering::SeqCst);
+    join_worker(&g.stop, &mut slot);
 }
 
 fn worker(gen: u32) {
@@ -185,6 +195,9 @@ fn act(mac: &str, known: bool) {
         hide_device(&mut g.store, mac);
     }
     let m = lan::norm_mac(mac);
+    if m.is_empty() {
+        return;
+    }
     if known {
         if let Some(d) = g.devices.iter_mut().find(|d| d.mac == m) {
             d.status = "known".into();
@@ -193,9 +206,11 @@ fn act(mac: &str, known: bool) {
         g.devices.retain(|d| d.mac != m);
     }
     g.snap = snapshot_json(&g.store, &g.devices, now, g.midnight, g.cam, g.mic, "");
-    persist(&g);
+    persist(&mut g);
 }
 
+/// Поколение C ABI. Свет.exe 2.11 грузит модуль только если здесь 1.
+/// Номер 1.1.0 — это [`FILE_VER`] в JSON-снимке, а не это число.
 #[no_mangle]
 pub extern "system" fn svetguard_version() -> u32 {
     API
@@ -212,12 +227,13 @@ pub extern "system" fn svetguard_init(dir: *const u16) -> i32 {
         }
     }
     let g = gate();
-    let slot = g.join.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = g.join.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_some() {
         return 1;
     }
-    drop(slot);
-    spawn_worker();
+    g.stop.store(false, Ordering::SeqCst);
+    let gen = g.gen.fetch_add(1, Ordering::SeqCst) + 1;
+    *slot = Some(std::thread::spawn(move || worker(gen)));
     1
 }
 
@@ -247,15 +263,16 @@ pub extern "system" fn svetguard_hide_device(mac: *const u16) -> i32 {
 
 #[no_mangle]
 pub extern "system" fn svetguard_shutdown() {
-    let g = gate();
-    let mut slot = g.join.lock().unwrap_or_else(|e| e.into_inner());
-    join_worker(&g.stop, &mut slot);
-    let live = lock_live();
-    persist(&live);
+    stop_worker();
+    let mut live = lock_live();
+    persist(&mut live);
+    // Отпустить строки и векторы до FreeLibrary: деструкторы DLL при выгрузке не бегут.
+    *live = blank_live();
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -271,9 +288,30 @@ mod tests {
             }
             d2.store(true, Ordering::SeqCst);
         });
-        stop.store(true, Ordering::SeqCst);
-        handle.join().expect("поток");
-        assert!(done.load(Ordering::SeqCst));
+        let mut handle = Some(handle);
+        join_worker(&stop, &mut handle);
+        assert!(done.load(Ordering::SeqCst), "поток должен завершиться до возврата");
+        assert!(handle.is_none());
+    }
+
+    #[test]
+    fn reload_after_shutdown() {
+        assert_eq!(svetguard_version(), 1);
+        assert_eq!(svetguard_init(std::ptr::null()), 1);
+        assert_eq!(svetguard_init(std::ptr::null()), 1);
+        svetguard_shutdown();
+        assert_eq!(svetguard_init(std::ptr::null()), 1);
+        svetguard_shutdown();
+        let n = svetguard_get_snapshot(std::ptr::null_mut(), 0);
+        assert!(n > 20);
+        let mut buf = vec![0u8; n as usize];
+        let got = svetguard_get_snapshot(buf.as_mut_ptr(), n);
+        assert_eq!(got, n);
+        let snap = String::from_utf8(buf.clone()).expect("utf-8");
+        assert!(snap.contains("\"version\":\"1.1.0\""));
+        assert!(snap.contains("\"api\":1"));
+        let short = svetguard_get_snapshot(buf.as_mut_ptr(), n - 1);
+        assert_eq!(short, n);
     }
 
 }

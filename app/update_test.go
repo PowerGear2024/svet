@@ -44,21 +44,24 @@ func TestVersionsAre211(t *testing.T) {
 	if appVer != "2.11" {
 		t.Fatal("app", appVer)
 	}
-	for _, rc := range []string{"svetalert/svetalert.rc", "svetguard/svetguard.rc"} {
+	checkRC := func(rc, text, quad string) {
 		b, err := os.ReadFile(rc)
 		if err != nil {
 			t.Fatal(err)
 		}
 		s := string(b)
 		for _, want := range []string{
-			"FILEVERSION 1,0,0,0",
-			"PRODUCTVERSION 1,0,0,0",
-			`VALUE "FileVersion", "1.0.0"`,
-			`VALUE "ProductVersion", "1.0.0"`,
+			"FILEVERSION " + quad,
+			"PRODUCTVERSION " + quad,
+			`VALUE "FileVersion", "` + text + `"`,
+			`VALUE "ProductVersion", "` + text + `"`,
 		} {
 			if !strings.Contains(s, want) {
 				t.Errorf("%s: нет %s", rc, want)
 			}
 		}
 	}
+	// svetalert остаётся 1.0.0; у сторожа своя версия, exe при этом 2.11.
+	checkRC("svetalert/svetalert.rc", "1.0.0", "1,0,0,0")
+	checkRC("svetguard/svetguard.rc", "1.1.0", "1,1,0,0")
 }
