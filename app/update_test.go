@@ -123,6 +123,6 @@ func TestVersionsAre213Rest(t *testing.T) {
 		}
 	}
 	checkRC("svetstat/svetstat.rc", "2.10", "2,10,0,0")
-	checkRC("svetalert/svetalert.rc", "1.1.0", "1,1,0,0")
+	checkRC("svetalert/svetalert.rc", "1.2.0", "1,2,0,0")
 	checkRC("svetguard/svetguard.rc", "1.3.0", "1,3,0,0")
 }
