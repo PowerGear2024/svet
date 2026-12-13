@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,7 +23,7 @@ var (
 	watchTabNet   = [3]string{"Сеть", "Мережа", "Network"}
 	watchTabBoot  = [3]string{"Автозапуск", "Автозапуск", "Startup"}
 	watchTabPower = [3]string{"Питание", "Живлення", "Power"}
-	watchBackLbl  = [3]string{"← К виджету", "← До віджета", "← To widget"}
+	watchBackLbl  = [3]string{"К виджету", "До віджета", "To widget"}
 )
 
 func watchPhrase(row [3]string) string {
@@ -54,6 +55,8 @@ func openWatch() {
 	if popL != nil && popL.shown {
 		popL.hide()
 	}
+	watchRefresh()
+	requestGuardUpgrade()
 	refreshMotion()
 	watchL.show()
 	call(pSetForegroundWindow, watchHwnd)
@@ -95,7 +98,7 @@ func watchWheel(d float64) {
 	if watchScroll < 0 {
 		watchScroll = 0
 	}
-	max := watchInnerH() - (watchHeight() - 124)
+	max := watchInnerH() - watchViewH()
 	if max < 0 {
 		max = 0
 	}
@@ -176,6 +179,91 @@ func batteryBadge() (text string, color col, hot, on bool) {
 	return "", 0, false, false
 }
 
+// guardPowerDot — точка на мини-виджете только по данным svetguard (батарея или ИБП).
+func guardPowerDot() (col, bool) {
+	if !guardOK || guardCur.Power == nil || !guardCur.Power.Present {
+		return 0, false
+	}
+	if guardCur.Power.AC == "online" {
+		return cGreen, true
+	}
+	return cAmber, true
+}
+
+// guardWatchStale — снимок ещё без питания, сети и автозапуска (модуль старше 1.3.0).
+func guardWatchStale() bool {
+	s := guardCur
+	v := strings.TrimSpace(s.Version)
+	if v == "" {
+		v = modVer("svetguard")
+	}
+	if v != "" {
+		return verNewer("1.3.0", v)
+	}
+	return s.Power == nil && s.Net == nil && s.Startup == nil
+}
+
+func moduleQueued(id string) bool {
+	stageMu.Lock()
+	defer stageMu.Unlock()
+	for _, s := range stageQ {
+		if s.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldUpgradeGuard() bool {
+	if !guardWatchStale() {
+		return false
+	}
+	if !guardOn() && !guardOK {
+		return false
+	}
+	return !modBusy("svetguard") && !moduleQueued("svetguard")
+}
+
+func requestGuardUpgrade() {
+	if !shouldUpgradeGuard() {
+		return
+	}
+	modSetBusy("svetguard", true)
+	moduleKick("svetguard")
+}
+
+func watchShowsUpgrade() bool {
+	if !guardWatchStale() {
+		return false
+	}
+	return guardOn() || guardOK || modBusy("svetguard") || moduleQueued("svetguard")
+}
+
+func watchHead() float64 {
+	if watchShowsUpgrade() {
+		return 152
+	}
+	return 108
+}
+
+func watchViewH() float64 {
+	h := watchHeight() - watchHead() - 12
+	if h < 40 {
+		h = 40
+	}
+	return h
+}
+
+// watchBackMetrics — ширина кнопки «назад»: значок, весь текст и поля, без «…».
+func watchBackMetrics(label string) (btnX, btnW, labelX, labelW float64) {
+	tw := textW(label, 13, fSemibold)
+	btnX = 16
+	labelX = 50
+	labelW = tw + 4
+	btnW = (labelX - btnX) + labelW + 14
+	return
+}
+
 func watchInnerH() float64 {
 	switch watchTab {
 	case 0:
@@ -217,32 +305,37 @@ func drawWatch(c canvas) {
 	sk := curSkin()
 	sk.panel(c, W, H, 24)
 	back := watchPhrase(watchBackLbl)
-	bw := textW(back, 13, fSemibold) + 36
-	if bw > W-140 {
-		bw = W - 140
-	}
+	bx, bw, tx, tw := watchBackMetrics(back)
 	hot := hover == "watch:back"
-	sk.btn(c, 16, 16, bw, 36, hot, false)
-	c.glyph(icBack, 18, 16, 28, 36, 16, sk.text)
-	c.text(back, 42, 16, bw-48, 36, 13, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
-	addHit(&watchHits, c, 16, 16, bw, 36, "watch:back")
-	c.text(tr("Монитор компьютера"), bw+28, 16, W-bw-44, 36, 13, fSemibold, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+	sk.btn(c, bx, 16, bw, 36, hot, false)
+	c.glyph(icBack, bx+2, 16, 28, 36, 16, sk.text)
+	c.text(back, tx, 16, tw, 36, 13, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
+	addHit(&watchHits, c, bx, 16, bw, 36, "watch:back")
+	titleX := bx + bw + 12
+	c.text(tr("Монитор компьютера"), titleX, 16, W-titleX-16, 36, 13, fSemibold, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 
 	tabs := [][3]string{watchTabNet, watchTabBoot, watchTabPower}
 	icons := []iconID{icRouter, icSparkles, icPower}
 	gap := 8.0
-	tw := (W - 32 - gap*2) / 3
+	tabW := (W - 32 - gap*2) / 3
 	for i, row := range tabs {
-		x := 16 + float64(i)*(tw+gap)
+		x := 16 + float64(i)*(tabW+gap)
 		id := "watch:tab:" + string(rune('0'+i))
 		on := watchTab == i
-		sk.btn(c, x, 62, tw, 32, hover == id, on)
+		sk.btn(c, x, 62, tabW, 32, hover == id, on)
 		c.glyph(icons[i], x+6, 62, 26, 32, 14, sk.text)
-		c.text(watchPhrase(row), x+30, 62, tw-36, 32, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
-		addHit(&watchHits, c, x, 62, tw, 32, id)
+		c.text(watchPhrase(row), x+30, 62, tabW-36, 32, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+		addHit(&watchHits, c, x, 62, tabW, 32, id)
 	}
 
 	top := 108.0
+	if watchShowsUpgrade() {
+		msg := tr("Обновляю модуль Сторож…")
+		c.roundA(16, top, W-32, 34, 12, cWhite, 18)
+		c.glyph(icRefresh, 22, top, 26, 34, 13, cAccent)
+		c.text(msg, 50, top, W-78, 34, 12.5, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
+		top = watchHead()
+	}
 	viewH := H - top - 12
 	if viewH < 40 {
 		viewH = 40
