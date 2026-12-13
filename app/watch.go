@@ -35,10 +35,10 @@ func watchPhrase(row [3]string) string {
 
 func watchHeight() float64 {
 	wa := workArea()
-	full := 700.0
+	full := 620.0
 	limit := float64(wa.Bottom-wa.Top)/scale - 24
-	if limit < 420 {
-		limit = 420
+	if limit < 280 {
+		limit = 280
 	}
 	if limit < full {
 		return limit
@@ -95,7 +95,7 @@ func watchWheel(d float64) {
 	if watchScroll < 0 {
 		watchScroll = 0
 	}
-	max := watchInnerH() - (watchHeight() - watchBodyY - 12)
+	max := watchInnerH() - (watchHeight() - 124)
 	if max < 0 {
 		max = 0
 	}
@@ -228,8 +228,6 @@ func drawWatch(c canvas) {
 	addHit(&watchHits, c, 16, 16, bw, 36, "watch:back")
 	c.text(tr("Монитор компьютера"), bw+28, 16, W-bw-44, 36, 13, fSemibold, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 
-	drawProcCard(c, sk, 16, watchSparkY, W-32, watchSparkH)
-
 	tabs := [][3]string{watchTabNet, watchTabBoot, watchTabPower}
 	icons := []iconID{icRouter, icSparkles, icPower}
 	gap := 8.0
@@ -238,13 +236,13 @@ func drawWatch(c canvas) {
 		x := 16 + float64(i)*(tw+gap)
 		id := "watch:tab:" + string(rune('0'+i))
 		on := watchTab == i
-		sk.btn(c, x, watchTabsY, tw, 32, hover == id, on)
-		c.glyph(icons[i], x+6, watchTabsY, 26, 32, 14, sk.text)
-		c.text(watchPhrase(row), x+30, watchTabsY, tw-36, 32, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
-		addHit(&watchHits, c, x, watchTabsY, tw, 32, id)
+		sk.btn(c, x, 62, tw, 32, hover == id, on)
+		c.glyph(icons[i], x+6, 62, 26, 32, 14, sk.text)
+		c.text(watchPhrase(row), x+30, 62, tw-36, 32, 12, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
+		addHit(&watchHits, c, x, 62, tw, 32, id)
 	}
 
-	top := watchBodyY
+	top := 108.0
 	viewH := H - top - 12
 	if viewH < 40 {
 		viewH = 40
