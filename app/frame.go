@@ -7,12 +7,11 @@ package main
 import (
 	"runtime"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
 var (
-	dwmapi    = syscall.NewLazyDLL("dwmapi.dll")
+	dwmapi    = newLazyDLL("dwmapi.dll")
 	pDwmFlush = dwmapi.NewProc("DwmFlush")
 
 	framePending int32 // кадр запрошен, но ещё не нарисован

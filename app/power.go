@@ -142,11 +142,11 @@ func checkPower(now time.Time) {
 	if prevAC == 1 && ac == 0 {
 		if ok, b := scheduledOffNear(s, q, now, 15*time.Minute); ok {
 			startOutage(now, true)
-			showAlert(cRed, icPower, tr("Свет отключили (по графику)"),
+			showAlert(cRed, icZapOff, tr("Свет отключили (по графику)"),
 				trf("Ноутбук на батарее (%d%%). Очередь %s: свет вернут %s по графику.", pct, q, atT(b.End, now)), 0)
 		} else {
 			askFrom = now
-			showAsk(cAmber, icPower, tr("Ноутбук перешёл на батарею"),
+			showAsk(cAmber, icZapOff, tr("Ноутбук перешёл на батарею"),
 				trf("По графику свет должен быть. Это отключение? Заряд %d%%.", pct))
 		}
 	}
@@ -156,7 +156,7 @@ func checkPower(now time.Time) {
 			dismissAlert()
 		}
 		if d, ok := endOutage(now); ok {
-			showAlert(cGreen, icCheck, tr("Свет появился"), tr("Света не было ")+durText(d)+tr(". Ноутбук снова питается от сети."), 2*time.Minute)
+			showAlert(cGreen, icZap, tr("Свет появился"), tr("Света не было ")+durText(d)+tr(". Ноутбук снова питается от сети."), 2*time.Minute)
 		}
 	}
 	prevAC = ac
@@ -273,7 +273,7 @@ func playSound() {
 
 var alertAsk bool // в окне-уведомлении две кнопки: «Да, света нет» и «Нет»
 
-func showAsk(color col, glyph rune, title, body string) {
+func showAsk(color col, glyph iconID, title, body string) {
 	showAlert(color, glyph, title, body, 30*time.Minute)
 	alertAsk = true
 	if popL != nil && popL.vis {

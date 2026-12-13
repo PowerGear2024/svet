@@ -24,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 )
@@ -41,14 +40,14 @@ var (
 	pThread32Next             = kernel32.NewProc("Thread32Next")
 	pOpenThread               = kernel32.NewProc("OpenThread")
 	pGetCurrentProcessId      = kernel32.NewProc("GetCurrentProcessId")
-	pGetModuleInformation     = syscall.NewLazyDLL("psapi.dll").NewProc("GetModuleInformation")
-	pNtQueryInformationThread = syscall.NewLazyDLL("ntdll.dll").NewProc("NtQueryInformationThread")
+	pGetModuleInformation     = newLazyDLL("psapi.dll").NewProc("GetModuleInformation")
+	pNtQueryInformationThread = newLazyDLL("ntdll.dll").NewProc("NtQueryInformationThread")
 
-	usageMod  uintptr        // загруженная библиотека
-	usageFns  [4]uintptr     // start, flush, stop, version
-	usageLock syscall.Handle // открытый файл библиотеки: держим, чтобы его не подменили
-	usageOK   bool           // библиотека загружена и считает
-	usageErr  string         // почему не получилось
+	usageMod  uintptr    // загруженная библиотека
+	usageFns  [4]uintptr // start, flush, stop, version
+	usageLock winHandle  // открытый файл библиотеки: держим, чтобы его не подменили
+	usageOK   bool       // библиотека загружена и считает
+	usageErr  string     // почему не получилось
 )
 
 // hardenDllSearch — DLL для всего процесса ищутся только в System32.
@@ -64,7 +63,12 @@ func hardenDllSearch() {
 func dllApprovedPath() string { return filepath.Join(cfgDir, "dllok.txt") }
 
 // dllApprove запоминает хеш DLL из подписанного манифеста как доверенный.
-func dllApprove(hexSHA string) { os.WriteFile(dllApprovedPath(), []byte(hexSHA), 0644) }
+func dllApprove(hexSHA string) {
+	if cfgDir == "" || hexSHA == "" {
+		return
+	}
+	_ = writeSecure(dllApprovedPath(), []byte(strings.ToLower(strings.TrimSpace(hexSHA))))
+}
 
 // dllTrusted — подлинна ли библиотека: её SHA-256 совпадает либо со встроенной в exe
 // суммой (dllSHA), либо с суммой из подписанного манифеста обновления (одобренной).
@@ -74,7 +78,10 @@ func dllTrusted(sum []byte) bool {
 	if b, err := hex.DecodeString(dllSHA); err == nil && bytes.Equal(sum, b) {
 		return true
 	}
-	if d, err := os.ReadFile(dllApprovedPath()); err == nil {
+	if d, legacy, err := readSecure(dllApprovedPath(), kindText); err == nil {
+		if legacy {
+			dllApprove(string(d))
+		}
 		if b, err := hex.DecodeString(strings.TrimSpace(string(d))); err == nil && bytes.Equal(sum, b) {
 			return true
 		}
@@ -145,12 +152,12 @@ func ensureDLL(p string) bool {
 // по этому же дескриптору. os.NewFile здесь нельзя: его финализатор закрыл бы
 // дескриптор ещё раз (или раньше, чем мы его отпустим) — файл переставал быть
 // залочен, а повторное закрытие могло задеть чужой хендл.
-func lockDLL(p string) (syscall.Handle, bool) {
-	name, err := syscall.UTF16PtrFromString(p)
+func lockDLL(p string) (winHandle, bool) {
+	name, err := utf16PtrFromString(p)
 	if err != nil {
 		return 0, false
 	}
-	h, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, syscall.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := createFile(name)
 	if err != nil {
 		return 0, false
 	}
@@ -158,7 +165,7 @@ func lockDLL(p string) (syscall.Handle, bool) {
 	buf := make([]byte, 64<<10)
 	for {
 		var n uint32
-		e := syscall.ReadFile(h, buf, &n, nil)
+		e := readFile(h, buf, &n)
 		if n > 0 {
 			sum.Write(buf[:n])
 		}
@@ -167,7 +174,7 @@ func lockDLL(p string) (syscall.Handle, bool) {
 		}
 	}
 	if !dllTrusted(sum.Sum(nil)) {
-		syscall.CloseHandle(h)
+		closeHandle(h)
 		return 0, false
 	}
 	return h, true // дескриптор держим открытым (его закроет usageStop)
@@ -183,7 +190,7 @@ func usageFail(msg string, mod uintptr) {
 	usageMod = 0
 	usageFns = [4]uintptr{}
 	if usageLock != 0 {
-		syscall.CloseHandle(usageLock)
+		closeHandle(usageLock)
 		usageLock = 0
 	}
 }
@@ -206,7 +213,7 @@ func usageStart() {
 		}
 		usageLock = h
 		const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x100, 0x800
-		name, err := syscall.UTF16PtrFromString(p)
+		name, err := utf16PtrFromString(p)
 		if err != nil {
 			usageFail("путь к библиотеке", 0)
 			return
@@ -218,30 +225,30 @@ func usageStart() {
 		}
 		var buf [1024]uint16 // загрузилось именно то, что проверили
 		n, _, _ := pGetModuleFileName.Call(m, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		if !strings.EqualFold(filepath.Clean(syscall.UTF16ToString(buf[:n])), filepath.Clean(p)) {
+		if !strings.EqualFold(filepath.Clean(utf16ToString(buf[:n])), filepath.Clean(p)) {
 			usageFail("загружена другая библиотека", m)
 			return
 		}
 		for i, fn := range []string{"svet_usage_start", "svet_usage_flush", "svet_usage_stop", "svet_usage_version"} {
-			a, err := syscall.GetProcAddress(syscall.Handle(m), fn)
+			a, err := getProcAddress(winHandle(m), fn)
 			if err != nil {
 				usageFail("нет функции "+fn, m)
 				return
 			}
 			usageFns[i] = a
 		}
-		if v, _, _ := syscall.SyscallN(usageFns[3]); v != usageAPI {
+		if v, _, _ := syscallN(usageFns[3]); v != usageAPI {
 			usageFail("неподходящая версия библиотеки", m)
 			return
 		}
 		usageMod = m
 	}
-	dir, err := syscall.UTF16PtrFromString(cfgDir)
+	dir, err := utf16PtrFromString(cfgDir)
 	if err != nil {
 		usageErr = "папка данных"
 		return
 	}
-	if r, _, _ := syscall.SyscallN(usageFns[0], uintptr(unsafe.Pointer(dir))); r == 0 {
+	if r, _, _ := syscallN(usageFns[0], uintptr(unsafe.Pointer(dir))); r == 0 {
 		usageErr = "не удалось запустить подсчёт"
 		usageOK = false
 		return
@@ -254,14 +261,14 @@ func usageStop() {
 	if !usageOK {
 		return
 	}
-	syscall.SyscallN(usageFns[2])
+	syscallN(usageFns[2])
 	usageOK = false
 }
 
 // usageFlush — досчитать текущую минуту и записать на диск.
 func usageFlush() {
 	if usageOK {
-		syscall.SyscallN(usageFns[1])
+		syscallN(usageFns[1])
 	}
 }
 
@@ -339,7 +346,7 @@ func threadsInModule(base uintptr, size uint32) []uint32 {
 func usageReload(body []byte) bool {
 	p := filepath.Join(cfgDir, "svetstat.dll")
 	if usageFns[2] != 0 {
-		syscall.SyscallN(usageFns[2]) // сохранить и остановить, в новой DLL — дождаться потока
+		syscallN(usageFns[2]) // сохранить и остановить, в новой DLL — дождаться потока
 	}
 	usageOK = false
 	if usageMod != 0 && !waitDLLThreads(usageMod, 2*time.Second) {
@@ -347,7 +354,7 @@ func usageReload(body []byte) bool {
 		return false // не выгружаем код, на котором поток ещё выполняется
 	}
 	if usageLock != 0 {
-		syscall.CloseHandle(usageLock) // отпустить файл, чтобы его можно было заменить
+		closeHandle(usageLock) // отпустить файл, чтобы его можно было заменить
 		usageLock = 0
 	}
 	if usageMod != 0 {

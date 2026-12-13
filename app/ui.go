@@ -17,7 +17,7 @@ const (
 	alertH    = 146.0
 	settingsH = 640.0
 	noticeH   = 180.0 // уведомление внутри того же окна, что и меню
-	appVer    = "2.11"
+	appVer    = "2.12"
 )
 
 const (
@@ -32,8 +32,8 @@ const (
 var (
 	view       = "main" // main | settings
 	dropOpen   bool
-	alertGlyph = icWarning
-	dropX      float64 // правый край кнопки очереди — к нему прижато меню
+	alertGlyph = icWarning // iconID
+	dropX      float64     // правый край кнопки очереди — к нему прижато меню
 	alertBadge string
 	alertActs  []alertAct
 )
@@ -43,9 +43,29 @@ type alertAct struct {
 }
 
 func noticeHeight() float64 {
-	h := noticeH
+	h := 120.0
 	if alertBadge != "" {
 		h += 26
+	}
+	lines := 1
+	if alertBody != "" {
+		n := 0
+		for _, line := range strings.Split(alertBody, "\n") {
+			r := len([]rune(line))
+			add := (r + 33) / 34
+			if add < 1 {
+				add = 1
+			}
+			n += add
+		}
+		if n > 8 {
+			n = 8
+		}
+		lines = n
+	}
+	h += float64(lines)*16 + 28
+	if h < noticeH {
+		return noticeH
 	}
 	return h
 }
@@ -866,7 +886,7 @@ func drawNotice(c canvas, W, H float64, hits *[]hit) {
 		bodyY = 88
 	}
 	body := strings.ReplaceAll(alertBody, " – ", "\u00a0–\u00a0") // диапазон не рвём переносом
-	c.text(body, 46, bodyY, W-46-16, math.Max(28, H-bodyY-52), 11, fRegular, sk.sub, DT_WORDBREAK|DT_END_ELLIPSIS)
+	c.text(body, 46, bodyY, W-46-16, math.Max(28, H-bodyY-52), 11, fRegular, sk.sub, DT_WORDBREAK)
 	bw, bh := 92.0, 32.0
 	bx, by := W-16-bw, H-14-bh
 	if len(alertActs) > 0 {

@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"runtime"
-	"syscall"
 	"time"
 	"unsafe"
 )
@@ -39,7 +38,7 @@ func parseAlertSnap(b []byte) (alertSnap, error) {
 
 var (
 	alertMod    uintptr
-	alertLock   syscall.Handle
+	alertLock   winHandle
 	alertFns    struct{ init, region, token, snap, stop, ver uintptr }
 	alertOK     bool
 	alertCur    alertSnap
@@ -68,20 +67,20 @@ func alertLoad() {
 		modSetErr("svetalert", errStr)
 		return
 	}
-	if v, _, _ := syscall.SyscallN(fns[5]); uint32(v) != 1 {
+	if v, _, _ := syscallN(fns[5]); uint32(v) != 1 {
 		pFreeLibrary.Call(mod)
-		syscall.CloseHandle(lock)
+		closeHandle(lock)
 		modSetErr("svetalert", tr("неподходящая версия модуля"))
 		return
 	}
 	dir := svetDataDir()
-	p, _ := syscall.UTF16PtrFromString(dir)
-	r, _, _ := syscall.SyscallN(fns[0], uintptr(unsafe.Pointer(p)))
+	p, _ := utf16PtrFromString(dir)
+	r, _, _ := syscallN(fns[0], uintptr(unsafe.Pointer(p)))
 	runtime.KeepAlive(p)
 	if r == 0 {
-		syscall.SyscallN(fns[4])
+		syscallN(fns[4])
 		pFreeLibrary.Call(mod)
-		syscall.CloseHandle(lock)
+		closeHandle(lock)
 		modSetErr("svetalert", tr("не удалось запустить модуль"))
 		return
 	}
@@ -100,13 +99,13 @@ func alertLoad() {
 
 func alertShutdown() bool {
 	if alertFns.stop != 0 {
-		syscall.SyscallN(alertFns.stop)
+		syscallN(alertFns.stop)
 	}
 	if alertMod != 0 && !waitDLLThreads(alertMod, 2*time.Second) {
 		return false
 	}
 	if alertLock != 0 {
-		syscall.CloseHandle(alertLock)
+		closeHandle(alertLock)
 		alertLock = 0
 	}
 	if alertMod != 0 {
@@ -194,7 +193,7 @@ func alertTick() {
 	}
 	switch {
 	case s.Active && !alertWas:
-		showAlert(cRed, icWarning, trf("Воздушная тревога · %s", name), "", 3*time.Minute)
+		showAlert(cRed, icSiren, trf("Воздушная тревога · %s", name), "", 3*time.Minute)
 	case !s.Active && alertWas:
 		el := prev.Elapsed
 		if el < 1 {
@@ -203,7 +202,7 @@ func alertTick() {
 		if el < 1 {
 			el = 60
 		}
-		showAlert(cGreen, icCheck, trf("Отбой тревоги · длилась %s", durText(time.Duration(el)*time.Second)), name, 2*time.Minute)
+		showAlert(cGreen, icShieldCheck, trf("Отбой тревоги · длилась %s", durText(time.Duration(el)*time.Second)), name, 2*time.Minute)
 	}
 	alertWas = s.Active
 	alertPrevEl = s.Elapsed
@@ -236,7 +235,13 @@ func drawAlertTab(c canvas, sk skin, x, y, w float64) {
 	}
 	name := cityOblast(curCity())
 	sk.card(c, x, y, w, 72, 14)
-	c.circle(x+22, y+36, 6, cl)
+	mark := icShieldCheck
+	if !alertOK {
+		mark = icBell
+	} else if s.Active {
+		mark = icSiren
+	}
+	c.glyph(mark, x+8, y+20, 28, 32, 16, cl)
 	c.text(title, x+40, y+10, w-56, 26, 16, fSemibold, sk.text, DT_SINGLELINE|DT_VCENTER)
 	c.text(name, x+40, y+36, w*0.48, 22, 12, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS)
 	subC := sk.dim

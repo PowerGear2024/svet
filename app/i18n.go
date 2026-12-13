@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
-	"syscall"
 )
 
 var langN atomic.Int32 // 0 — ru, 1 — uk, 2 — en (читают и окна, и загрузка)
@@ -32,7 +31,7 @@ func setLang(l string) {
 func curLang() string { return langIDs[langN.Load()] }
 
 func systemLang() string {
-	id, _, _ := syscall.NewLazyDLL("kernel32.dll").NewProc("GetUserDefaultUILanguage").Call()
+	id, _, _ := newLazyDLL("kernel32.dll").NewProc("GetUserDefaultUILanguage").Call()
 	switch id & 0x3FF { // основной язык
 	case 0x22:
 		return "uk"
