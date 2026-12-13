@@ -1,0 +1,74 @@
+# Сборка и выпуск новой версии «Свет».
+# Запускается, когда вы отправляете тег вида v2.5:
+#   git tag -a v2.5 -m "Что нового в этой версии"
+#   git push origin v2.5
+# Собирает библиотеку (Rust) и программу (Go), подписывает обновление и создаёт релиз
+# с файлами Svet.exe, svetstat.dll и latest.json. Номер версии берётся из appVer в коде —
+# он должен совпадать с тегом.
+#
+# Один раз в настройках репозитория (Settings → Secrets → Actions) добавьте секрет
+# SVET_SIGN_KEY — ключ подписи в base64. Получить его:
+#   certutil -encode %USERPROFILE%\.svet-release\ed25519.key key.b64   (или base64 в Git Bash)
+# Без него релиз соберётся, но без подписи, и автообновление его не примет.
+
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27" }
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build svetstat.dll
+        working-directory: app/svetstat
+        run: |
+          cargo build --release
+          copy target\release\svetstat.dll ..\svetstat.dll
+
+      - name: Build Свет.exe
+        working-directory: app
+        shell: bash
+        run: ./build.sh Свет.exe
+
+      - name: Check tag matches version
+        working-directory: app
+        shell: bash
+        run: |
+          ver=$(./Свет.exe --version)
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$ver" != "$tag" ]; then echo "тег v$tag не совпадает с версией $ver (appVer в ui.go)"; exit 1; fi
+
+      - name: Sign
+        working-directory: app
+        shell: bash
+        env:
+          SVET_SIGN_KEY: ${{ secrets.SVET_SIGN_KEY }}
+        run: |
+          mkdir -p "$HOME/.svet-release"
+          if [ -n "$SVET_SIGN_KEY" ]; then
+            echo "$SVET_SIGN_KEY" | base64 -d > "$HOME/.svet-release/ed25519.key"
+          else
+            echo "::warning::нет секрета SVET_SIGN_KEY — релиз без подписи"; exit 0
+          fi
+          notes=$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME")
+          go run ./release sign -repo "$GITHUB_REPOSITORY" -ru "$notes" -uk "$notes" -en "$notes" Свет.exe
+          cp svetstat.dll dist/
+
+      - name: Create release
+        working-directory: app
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/Svet.exe dist/svetstat.dll dist/latest.json \
+            --repo "$GITHUB_REPOSITORY" --title "Свет ${GITHUB_REF_NAME#v}" \
+            --notes "$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")"

@@ -1,0 +1,273 @@
+package main
+
+// Минимальные привязки к WinAPI без сторонних библиотек.
+
+import (
+	"syscall"
+	"unsafe"
+)
+
+var (
+	user32   = syscall.NewLazyDLL("user32.dll")
+	gdi32    = syscall.NewLazyDLL("gdi32.dll")
+	shell32  = syscall.NewLazyDLL("shell32.dll")
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+	advapi32 = syscall.NewLazyDLL("advapi32.dll")
+
+	pRegisterClassEx       = user32.NewProc("RegisterClassExW")
+	pCreateWindowEx        = user32.NewProc("CreateWindowExW")
+	pDefWindowProc         = user32.NewProc("DefWindowProcW")
+	pGetMessage            = user32.NewProc("GetMessageW")
+	pTranslateMessage      = user32.NewProc("TranslateMessage")
+	pDispatchMessage       = user32.NewProc("DispatchMessageW")
+	pPostQuitMessage       = user32.NewProc("PostQuitMessage")
+	pShowWindow            = user32.NewProc("ShowWindow")
+	pSetWindowPos          = user32.NewProc("SetWindowPos")
+	pBeginPaint            = user32.NewProc("BeginPaint")
+	pEndPaint              = user32.NewProc("EndPaint")
+	pLoadCursor            = user32.NewProc("LoadCursorW")
+	pSetCursor             = user32.NewProc("SetCursor")
+	pSetTimer              = user32.NewProc("SetTimer")
+	pPostMessage           = user32.NewProc("PostMessageW")
+	pSystemParametersInfo  = user32.NewProc("SystemParametersInfoW")
+	pSetForegroundWindow   = user32.NewProc("SetForegroundWindow")
+	pCreatePopupMenu       = user32.NewProc("CreatePopupMenu")
+	pAppendMenu            = user32.NewProc("AppendMenuW")
+	pTrackPopupMenu        = user32.NewProc("TrackPopupMenu")
+	pDestroyMenu           = user32.NewProc("DestroyMenu")
+	pGetCursorPos          = user32.NewProc("GetCursorPos")
+	pRegisterWindowMessage = user32.NewProc("RegisterWindowMessageW")
+	pMessageBeep           = user32.NewProc("MessageBeep")
+	pTrackMouseEvent       = user32.NewProc("TrackMouseEvent")
+	pDrawText              = user32.NewProc("DrawTextW")
+	pSetDpiCtx             = user32.NewProc("SetProcessDpiAwarenessContext")
+	pGetDpiForSystem       = user32.NewProc("GetDpiForSystem")
+	pCreateIconIndirect    = user32.NewProc("CreateIconIndirect")
+	pDestroyIcon           = user32.NewProc("DestroyIcon")
+
+	pCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
+	pSelectObject       = gdi32.NewProc("SelectObject")
+	pDeleteObject       = gdi32.NewProc("DeleteObject")
+	pDeleteDC           = gdi32.NewProc("DeleteDC")
+	pSetTextColor       = gdi32.NewProc("SetTextColor")
+	pSetBkMode          = gdi32.NewProc("SetBkMode")
+	pCreateFont         = gdi32.NewProc("CreateFontW")
+	pCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
+	pCreateBitmap       = gdi32.NewProc("CreateBitmap")
+
+	pShellNotifyIcon = shell32.NewProc("Shell_NotifyIconW")
+
+	pGetModuleHandle      = kernel32.NewProc("GetModuleHandleW")
+	pCreateMutex          = kernel32.NewProc("CreateMutexW")
+	pGetSystemPowerStatus = kernel32.NewProc("GetSystemPowerStatus")
+	pSetPriorityClass     = kernel32.NewProc("SetPriorityClass")
+
+	pRegCreateKeyEx = advapi32.NewProc("RegCreateKeyExW")
+	pRegSetValueEx  = advapi32.NewProc("RegSetValueExW")
+	pRegDeleteValue = advapi32.NewProc("RegDeleteValueW")
+	pRegQueryValue  = advapi32.NewProc("RegQueryValueExW")
+	pRegCloseKey    = advapi32.NewProc("RegCloseKey")
+)
+
+func call(p *syscall.LazyProc, a ...uintptr) uintptr {
+	r, _, _ := p.Call(a...)
+	return r
+}
+
+func wstr(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
+func wptr(s string) uintptr { return uintptr(unsafe.Pointer(wstr(s))) }
+
+const (
+	WM_ACTIVATE       = 0x0006
+	WM_PAINT          = 0x000F
+	WM_CLOSE          = 0x0010
+	WM_ERASEBKGND     = 0x0014
+	WM_SETCURSOR      = 0x0020
+	WM_TIMER          = 0x0113
+	WM_MOUSEMOVE      = 0x0200
+	WM_LBUTTONUP      = 0x0202
+	WM_RBUTTONUP      = 0x0205
+	WM_MOUSELEAVE     = 0x02A3
+	WM_POWERBROADCAST = 0x0218
+	WM_APP            = 0x8000
+
+	WS_POPUP         = 0x80000000
+	WS_EX_TOOLWINDOW = 0x00000080
+	WS_EX_TOPMOST    = 0x00000008
+	WS_EX_NOACTIVATE = 0x08000000
+
+	SW_HIDE = 0
+
+	SWP_NOSIZE     = 0x0001
+	SWP_NOMOVE     = 0x0002
+	SWP_NOACTIVATE = 0x0010
+	SWP_SHOWWINDOW = 0x0040
+
+	NIM_ADD     = 0
+	NIM_MODIFY  = 1
+	NIM_DELETE  = 2
+	NIF_MESSAGE = 1
+	NIF_ICON    = 2
+	NIF_TIP     = 4
+
+	DT_CENTER       = 0x1
+	DT_RIGHT        = 0x2
+	DT_VCENTER      = 0x4
+	DT_WORDBREAK    = 0x10
+	DT_SINGLELINE   = 0x20
+	DT_NOPREFIX     = 0x800
+	DT_END_ELLIPSIS = 0x8000
+)
+
+var HWND_TOPMOST = ^uintptr(0) // (HWND)-1
+
+type POINT struct{ X, Y int32 }
+type RECT struct{ Left, Top, Right, Bottom int32 }
+
+type WNDCLASSEX struct {
+	Size       uint32
+	Style      uint32
+	WndProc    uintptr
+	ClsExtra   int32
+	WndExtra   int32
+	Instance   uintptr
+	Icon       uintptr
+	Cursor     uintptr
+	Background uintptr
+	MenuName   *uint16
+	ClassName  *uint16
+	IconSm     uintptr
+}
+
+type MSG struct {
+	Hwnd     uintptr
+	Message  uint32
+	WParam   uintptr
+	LParam   uintptr
+	Time     uint32
+	Pt       POINT
+	LPrivate uint32
+}
+
+type PAINTSTRUCT struct {
+	Hdc       uintptr
+	Erase     int32
+	RcPaint   RECT
+	Restore   int32
+	IncUpdate int32
+	Reserved  [32]byte
+}
+
+type NOTIFYICONDATA struct {
+	Size            uint32
+	Wnd             uintptr
+	ID              uint32
+	Flags           uint32
+	CallbackMessage uint32
+	Icon            uintptr
+	Tip             [128]uint16
+	State           uint32
+	StateMask       uint32
+	Info            [256]uint16
+	Version         uint32
+	InfoTitle       [64]uint16
+	InfoFlags       uint32
+	GuidItem        [16]byte
+	BalloonIcon     uintptr
+}
+
+type TRACKMOUSEEVENT struct {
+	Size      uint32
+	Flags     uint32
+	Track     uintptr
+	HoverTime uint32
+}
+
+type SYSTEM_POWER_STATUS struct {
+	ACLineStatus        byte
+	BatteryFlag         byte
+	BatteryLifePercent  byte
+	SystemStatusFlag    byte
+	BatteryLifeTime     uint32
+	BatteryFullLifeTime uint32
+}
+
+type ICONINFO struct {
+	FIcon    int32
+	XHotspot uint32
+	YHotspot uint32
+	HbmMask  uintptr
+	HbmColor uintptr
+}
+
+type BITMAPINFOHEADER struct {
+	Size          uint32
+	Width         int32
+	Height        int32
+	Planes        uint16
+	BitCount      uint16
+	Compression   uint32
+	SizeImage     uint32
+	XPelsPerMeter int32
+	YPelsPerMeter int32
+	ClrUsed       uint32
+	ClrImportant  uint32
+}
+
+// ---------- реестр: автозапуск ----------
+
+const HKEY_CURRENT_USER = 0x80000001
+const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
+const runName = "SvetUzhgorod"
+
+func openRunKey() (uintptr, bool) {
+	var h uintptr
+	r := call(pRegCreateKeyEx, HKEY_CURRENT_USER, wptr(runKey), 0, 0, 0, 0xF003F /*KEY_ALL_ACCESS*/, 0, uintptr(unsafe.Pointer(&h)), 0)
+	return h, r == 0
+}
+
+func setAutostart(on bool, exe string) bool {
+	h, ok := openRunKey()
+	if !ok {
+		return false
+	}
+	defer call(pRegCloseKey, h)
+	if !on {
+		call(pRegDeleteValue, h, wptr(runName))
+		return true
+	}
+	v, _ := syscall.UTF16FromString(`"` + exe + `" --autostart`)
+	r := call(pRegSetValueEx, h, wptr(runName), 0, 1 /*REG_SZ*/, uintptr(unsafe.Pointer(&v[0])), uintptr(len(v)*2))
+	return r == 0
+}
+
+func autostartEnabled() bool {
+	h, ok := openRunKey()
+	if !ok {
+		return false
+	}
+	defer call(pRegCloseKey, h)
+	return call(pRegQueryValue, h, wptr(runName), 0, 0, 0, 0) == 0
+}
+
+// ---------- питание ----------
+
+// acOnline: 1 — от сети, 0 — от батареи, -1 — неизвестно; hasBattery — есть ли батарея вообще.
+func powerStatus() (acOnline int, hasBattery bool, percent int) {
+	var s SYSTEM_POWER_STATUS
+	if call(pGetSystemPowerStatus, uintptr(unsafe.Pointer(&s))) == 0 {
+		return -1, false, -1
+	}
+	hasBattery = s.BatteryFlag != 128 && s.BatteryFlag != 255
+	percent = int(s.BatteryLifePercent)
+	if percent == 255 {
+		percent = -1
+	}
+	switch s.ACLineStatus {
+	case 0:
+		return 0, hasBattery, percent
+	case 1:
+		return 1, hasBattery, percent
+	}
+	return -1, hasBattery, percent
+}

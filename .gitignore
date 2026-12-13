@@ -1,0 +1,24 @@
+# Собранные файлы — они выкладываются в релиз, в репозитории им не место
+/app/Свет.exe
+/app/*.exe
+*.exe
+*.exe~
+*.exe.old
+*.exe.bad
+/app/svetstat.dll
+*.dll
+
+# Сборочный мусор
+/app/svetstat/target/
+/app/dist/
+#/app/dllhash.go (коммитим как заглушку — сборка перезапишет)
+
+# Личное: ключ подписи лежит вне репозитория (~/.svet-release), но на всякий случай
+*.key
+ed25519*
+
+# Windows / редакторы
+Thumbs.db
+.DS_Store
+.vscode/
+.idea/
