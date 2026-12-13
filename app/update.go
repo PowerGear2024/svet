@@ -39,7 +39,7 @@ import (
 )
 
 const (
-	updRepo   = ""                                             // владелец/репозиторий на GitHub; пусто — обновления не подключены
+	updRepo   = "PowerGear2024/svet"                           // владелец/репозиторий на GitHub; пусто — обновления не подключены
 	updPubKey = "9BCIVb+y62NZdR/WUlupA2GpkRkpbSIW43/QL1sbDqk=" // открытый ключ подписи (release/main.go)
 	updMaxExe = 64 << 20
 )
