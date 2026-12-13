@@ -164,6 +164,152 @@ func TestRingColorsBlend(t *testing.T) {
 	}
 }
 
+func rgbOf(c col) (r, g, b int) {
+	return int((c >> 16) & 0xff), int((c >> 8) & 0xff), int(c & 0xff)
+}
+
+func TestRingHuesAreVivid(t *testing.T) {
+	off := []Interval{{0, 1440}}
+	for _, dark := range []bool{true, false} {
+		for m := 0; m < 1440; m += 45 {
+			onC := ringPaint(float64(m), nil, nil, -1, dark)
+			r, g, b := rgbOf(onC)
+			if g < r+50 || g < b+30 {
+				t.Fatalf("dark=%v мин %d свет %#06x не зелёный (R%d G%d B%d)", dark, m, uint32(onC), r, g, b)
+			}
+			offC := ringPaint(float64(m), off, nil, -1, dark)
+			r, g, b = rgbOf(offC)
+			if r < g+70 || r < b+70 {
+				t.Fatalf("dark=%v мин %d отключение %#06x не красное (R%d G%d B%d)", dark, m, uint32(offC), r, g, b)
+			}
+		}
+	}
+}
+
+func TestRingMidnightSeamFeathers(t *testing.T) {
+	// До полуночи свет, с 00:00 — нет. Переход должен стекать через 00:00, а не щёлкать.
+	off := []Interval{{0, 300}}
+	deepOn := ringPaint(22*60, off, nil, -1, true)
+	deepOff := ringPaint(60, off, nil, -1, true)
+	span := colDist(deepOn, deepOff)
+	if span < 80 {
+		t.Fatal("состояния почти одного цвета", span)
+	}
+	prev := ringPaint(22*60, off, nil, -1, true)
+	maxd := 0.0
+	for m := 22*60 + 1; m <= 26*60; m++ {
+		mm := float64(m)
+		if mm >= 1440 {
+			mm -= 1440
+		}
+		c := ringPaint(mm, off, nil, -1, true)
+		if d := colDist(prev, c); d > maxd {
+			maxd = d
+		}
+		prev = c
+	}
+	if maxd > 28 {
+		t.Fatalf("скачок через полночь %v", maxd)
+	}
+	a := ringPaint(23*60+59, off, nil, -1, true)
+	b := ringPaint(1, off, nil, -1, true)
+	if d := colDist(a, b); d > span*0.22 || d > 48 {
+		t.Fatalf("23:59→00:01 не перо: %v при размахе %v", d, span)
+	}
+	if colDist(a, deepOn) < 25 || colDist(b, deepOff) < 25 {
+		t.Fatalf("стык прилип к чистому цвету %#06x %#06x", uint32(a), uint32(b))
+	}
+	m2359, m0000, m0001 := ringMask(23*60+59, off), ringMask(0, off), ringMask(1, off)
+	if !(m2359 < m0000 && m0000 < m0001) || m0001-m2359 > 0.2 {
+		t.Fatalf("маска полуночи %v %v %v", m2359, m0000, m0001)
+	}
+	// Отключение кончается ровно в полночь — тот же плавный сход.
+	end := []Interval{{1100, 1440}}
+	p := ringPaint(23*60, end, nil, -1, true)
+	maxd = 0
+	for m := 23*60 + 1; m <= 26*60; m++ {
+		mm := float64(m)
+		if mm >= 1440 {
+			mm -= 1440
+		}
+		c := ringPaint(mm, end, nil, -1, true)
+		if d := colDist(p, c); d > maxd {
+			maxd = d
+		}
+		p = c
+	}
+	if maxd > 28 {
+		t.Fatalf("конец отключения в полночь скачок %v", maxd)
+	}
+}
+
+func TestRingWaveKeepsItsOwnColor(t *testing.T) {
+	turn := 200.0 / 1440
+	still := ringPaint(200, nil, nil, -1, true)
+	peak := ringPaint(200, nil, nil, turn, true)
+	sr, sg, sb := rgbOf(still)
+	pr, pg, pb := rgbOf(peak)
+	if sg < 80 || pg < int(float64(sg)*(1+ringWaveAmp*0.85)) {
+		t.Fatalf("волна света слабая %d → %d", sg, pg)
+	}
+	// Подмес белого поднял бы слабый канал почти так же, как сильный.
+	// Умножение яркости поднимает каналы пропорционально.
+	if sr > 12 {
+		gr := float64(pg) / float64(sg)
+		rr := float64(pr) / float64(sr)
+		if math.Abs(gr-rr) > 0.06 {
+			t.Fatalf("белый оттенок на свете G×%.3f R×%.3f", gr, rr)
+		}
+	}
+	_ = sb
+	_ = pb
+	off := []Interval{{0, 1440}}
+	stillR := ringPaint(200, off, nil, -1, true)
+	peakR := ringPaint(200, off, nil, turn, true)
+	rr0, rg0, _ := rgbOf(stillR)
+	rr1, rg1, rb1 := rgbOf(peakR)
+	if rr0 < 180 || rr1 < rg1+60 || rr1 < rb1+60 {
+		t.Fatalf("волна смыла красный %#06x → %#06x", uint32(stillR), uint32(peakR))
+	}
+	// Слабый зелёный канал красного не должен догонять белый.
+	if rg1-rg0 > int(float64(rg0)*0.22)+2 {
+		t.Fatalf("красный побелел G %d → %d", rg0, rg1)
+	}
+}
+
+func TestRingHourLabelsFitWithMargin(t *testing.T) {
+	// Узкое окно: 312 − поля 30+30. Все восемь подписей строго внутри полосы.
+	x, y, w := 30.0, 248.0, 252.0
+	const margin = 14.0
+	for _, h := range []int{0, 3, 6, 9, 12, 15, 18, 21} {
+		l, top, r, b := ringLabelBox(x, y, w, h)
+		if l < x+margin || top < y+margin || r > x+w-margin || b > y+chartRing-margin {
+			t.Fatalf("%02d:00 (%.1f,%.1f)-(%.1f,%.1f) вне поля %.0f; полоса %.1f×%.1f",
+				h, l, top, r, b, margin, w, chartRing)
+		}
+	}
+}
+
+func TestRingLiveColorMatchesState(t *testing.T) {
+	off := []Interval{{600, 900}}
+	may := []Interval{{1000, 1200}}
+	onC := ringLiveColor(200, off, may, true)
+	offC := ringLiveColor(750, off, may, true)
+	amb := ringLiveColor(1100, off, may, true)
+	r, g, b := rgbOf(onC)
+	if g < r+50 || g < b+30 {
+		t.Fatalf("сейчас со светом %#06x", uint32(onC))
+	}
+	r, g, b = rgbOf(offC)
+	if r < g+70 || r < b+70 {
+		t.Fatalf("сейчас без света %#06x", uint32(offC))
+	}
+	r, g, b = rgbOf(amb)
+	if r < 180 || g < 90 || b > 140 {
+		t.Fatalf("сейчас возможное %#06x", uint32(amb))
+	}
+}
+
 func TestRingWaveBrighterOnPower(t *testing.T) {
 	turn := 200.0 / 1440
 	onPeak := ringPaint(200, nil, nil, turn, true)
@@ -352,7 +498,7 @@ func TestGenresVersionMatchesApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(b)
-	if !strings.Contains(s, "2, 16") || !strings.Contains(s, `"`+appVer+`"`) {
+	if !strings.Contains(s, "2, 17") || !strings.Contains(s, `"`+appVer+`"`) {
 		t.Fatal("tools/genres/version.go не совпадает с appVer", appVer)
 	}
 }
