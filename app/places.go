@@ -192,9 +192,13 @@ func fetch() {
 				defer mu.Unlock()
 				if err != nil {
 					if city == cityID(cfg.City) {
-						lastErr = tr("Нет связи с сайтом облэнерго")
-						if isParseErr(err) {
+						switch {
+						case isNoData(err):
+							lastErr = tr("График пока не опубликован")
+						case isParseErr(err):
 							lastErr = tr("Не удалось разобрать график облэнерго")
+						default:
+							lastErr = tr("Нет связи с сайтом облэнерго")
 						}
 					}
 					return

@@ -83,7 +83,7 @@ func fetchKrop(now time.Time) (*Sched, error) {
 		}
 	}
 	if len(best) == 0 {
-		return nil, fmt.Errorf("Кропивницкий: нет графика")
+		return nil, noDataErr{fmt.Errorf("Кропивницкий: нет графика")}
 	}
 	s := &Sched{Updated: now}
 	mk := func(key string) *Day {

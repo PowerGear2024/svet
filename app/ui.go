@@ -16,7 +16,7 @@ const (
 	alertW    = 344.0
 	alertH    = 146.0
 	settingsH = 640.0
-	appVer    = "2.4"
+	appVer    = "2.5"
 )
 
 const (

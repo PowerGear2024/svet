@@ -54,10 +54,10 @@ func fetchKyiv(now time.Time) (*Sched, error) {
 func kyivParse(body []byte, now time.Time) (*Sched, error) {
 	var groups map[string]kyGroup
 	if err := json.Unmarshal(body, &groups); err != nil {
-		return nil, fmt.Errorf("YASNO: %v", err)
+		return nil, parseErr{fmt.Errorf("YASNO: %v", err)}
 	}
 	if len(groups) == 0 {
-		return nil, fmt.Errorf("YASNO: пустой ответ")
+		return nil, parseErr{fmt.Errorf("YASNO: пустой ответ")}
 	}
 	s := &Sched{Updated: now}
 	mk := func(want string, pick func(kyGroup) *kyDay) *Day {
@@ -92,7 +92,7 @@ func kyivParse(body []byte, now time.Time) (*Sched, error) {
 	}
 	s.Tomorrow = mk(tom, func(g kyGroup) *kyDay { return g.Tomorrow })
 	if s.Today == nil && s.Tomorrow == nil {
-		return nil, fmt.Errorf("YASNO: нет графика на сегодня")
+		return nil, noDataErr{fmt.Errorf("YASNO: нет графика на сегодня")}
 	}
 	return s, nil
 }

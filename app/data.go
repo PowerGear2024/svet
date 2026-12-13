@@ -258,6 +258,12 @@ type parseErr struct{ error }
 
 func isParseErr(err error) bool { _, ok := err.(parseErr); return ok }
 
+// noDataErr — сайт ответил, но графика на сегодня/завтра ещё нет
+// (это не обрыв сети и не сбой разбора).
+type noDataErr struct{ error }
+
+func isNoData(err error) bool { _, ok := err.(noDataErr); return ok }
+
 func loadImage(path, ver string) (map[string][]Interval, error) {
 	key := path + "|" + ver
 	if e, ok := imgCache[key]; ok && time.Since(e.at) < imgTTL {
