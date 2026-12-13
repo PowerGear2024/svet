@@ -1,9 +1,12 @@
 //! svetalert.dll — воздушные тревоги для программы «Свет». API версии 1.
 //!
-//! Без ключа опрашивает открытый JSON https://ubilling.net.ua/aerialalerts/
-//! (поля states / alertnow / changed). Если задан ключ alerts.in.ua — сначала
-//! https://api.alerts.in.ua/v1/iot/active_air_raid_alerts_by_oblast.json ,
-//! а при ошибке возвращается к открытому источнику.
+//! Порядок источников:
+//! 1. Ключ alerts.in.ua, переданный через `svetalert_set_token` —
+//!    https://api.alerts.in.ua/v1/iot/active_air_raid_alerts_by_oblast.json
+//! 2. Иначе зашитый при сборке ключ UkraineAlarm (Stfalcon), заголовок
+//!    `Authorization` без префикса `Bearer` —
+//!    https://api.ukrainealarm.com/api/v3/alerts
+//! 3. HTTP 429, сеть или ошибка разбора — https://ubilling.net.ua/aerialalerts/
 //!
 //! Журнал сегодняшнего дня пишется в <папка>\alert_history.json
 //! (программа передаёт %LOCALAPPDATA%\Svet).
@@ -17,6 +20,8 @@ mod jsonutil;
 mod parse;
 mod region;
 
+include!(concat!(env!("OUT_DIR"), "/sealed_ua.rs"));
+
 #[cfg(windows)]
 mod platform;
 
@@ -27,25 +32,81 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-pub const FILE_VER: &str = "1.1.0";
+pub const FILE_VER: &str = "1.2.0";
 pub const API: u32 = 1;
 /// Пустой по умолчанию. Можно вписать ключ alerts.in.ua при сборке.
 const BUILTIN_TOKEN: &str = "";
 
 const UBILLING: &str = "https://ubilling.net.ua/aerialalerts/";
 const ALERTS_IN_UA: &str = "https://api.alerts.in.ua/v1/iot/active_air_raid_alerts_by_oblast.json";
+const UKRAINE_ALARM: &str = "https://api.ukrainealarm.com/api/v3/alerts";
+
+/// Базовый интервал. Пока активен UkraineAlarm, короче 25 с не опрашиваем (держим 30 с).
+const POLL_MS: u64 = 30_000;
+const UA_FLOOR_MS: u64 = 25_000;
+const BACKOFF_CAP_MS: u64 = 300_000;
 
 pub fn effective_token(set: &str) -> String {
     let s = set.trim();
     if s.is_empty() { BUILTIN_TOKEN.to_string() } else { s.to_string() }
 }
 
-/// Какой ответ брать: ключ и разбор alerts.in.ua, иначе открытый ubilling.
-pub fn pick_feed(token: &str, aiu: Option<&str>, ubi: Option<&str>) -> Result<(Vec<Oblast>, &'static str), String> {
+/// Заголовки WinHTTP. `bearer == false` — UkraineAlarm: `Authorization: <token>` без `Bearer`.
+pub fn alert_headers(token: &str, bearer: bool) -> String {
+    let mut h = String::from("Accept: application/json\r\n");
+    let token = token.trim().replace(['\r', '\n'], "");
     if !token.is_empty() {
+        h.push_str(if bearer { "Authorization: Bearer " } else { "Authorization: " });
+        h.push_str(&token);
+        h.push_str("\r\n");
+    }
+    h
+}
+
+pub fn is_rate_limit(err: &str) -> bool {
+    err.split(|c: char| !c.is_ascii_digit()).any(|p| p == "429")
+}
+
+/// Следующая пауза опроса. После 429 пауза удваивается, потолок — 5 минут.
+pub fn next_poll_ms(configured_ms: u64, ua_active: bool, saw_429: bool, prev_ms: u64) -> u64 {
+    let configured = if configured_ms == 0 { POLL_MS } else { configured_ms };
+    let base = if ua_active && configured < UA_FLOOR_MS { POLL_MS.max(UA_FLOOR_MS) } else { configured };
+    if !saw_429 {
+        return base;
+    }
+    let cur = prev_ms.max(base);
+    cur.saturating_mul(2).min(BACKOFF_CAP_MS.max(base))
+}
+
+/// Когда снова можно звать UkraineAlarm. Обычный цикл (ubilling) от этого не растягивается.
+fn schedule_ua(now: i64, prev_backoff_ms: u64, saw_429: bool) -> (i64, u64) {
+    if !saw_429 {
+        return (now, POLL_MS);
+    }
+    let next = next_poll_ms(POLL_MS, true, true, prev_backoff_ms);
+    (now.saturating_add((next / 1000) as i64), next)
+}
+
+/// Какой ответ брать.
+/// Пользовательский ключ alerts.in.ua важнее зашитого UkraineAlarm.
+/// Пустое тело или ошибка разбора — открытый ubilling.
+pub fn pick_feed(
+    user_token: &str,
+    ua_token: &str,
+    aiu: Option<&str>,
+    ua: Option<&str>,
+    ubi: Option<&str>,
+) -> Result<(Vec<Oblast>, &'static str), String> {
+    if !user_token.trim().is_empty() {
         if let Some(body) = aiu {
             if let Ok(feed) = parse::parse_feed(body) {
                 return Ok((feed, "alerts.in.ua"));
+            }
+        }
+    } else if !ua_token.trim().is_empty() {
+        if let Some(body) = ua {
+            if let Ok(feed) = parse::parse_ukrainealarm(body) {
+                return Ok((feed, "ukrainealarm"));
             }
         }
     }
@@ -194,15 +255,33 @@ fn spawn_worker() {
     *g.join.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
 }
 
+fn worker_stopped(gen: u32) -> bool {
+    gate().stop.load(Ordering::SeqCst) || gate().gen.load(Ordering::SeqCst) != gen
+}
+
 fn worker(gen: u32) {
-    // первый замер сразу, дальше примерно раз в 30 с, но выход — за доли секунды
+    // Первый замер сразу. Дальше цикл ~30 с (для UkraineAlarm не короче 25 с).
+    // HTTP 429 отодвигает только следующий запрос UkraineAlarm; ubilling в этом цикле уже подставлен.
+    let mut backoff_ms = POLL_MS;
+    let mut ua_ready_at = 0i64;
     loop {
-        if gate().stop.load(Ordering::SeqCst) || gate().gen.load(Ordering::SeqCst) != gen {
+        if worker_stopped(gen) {
             break;
         }
-        poll_once();
-        for _ in 0..120 {
-            if gate().stop.load(Ordering::SeqCst) || gate().gen.load(Ordering::SeqCst) != gen {
+        let allowed = unix_now() >= ua_ready_at;
+        let pace = poll_once(allowed);
+        if pace.ua_429 {
+            let (ready, next) = schedule_ua(unix_now(), backoff_ms, true);
+            backoff_ms = next;
+            ua_ready_at = ready;
+        } else if pace.ua_tried {
+            backoff_ms = POLL_MS;
+            ua_ready_at = 0;
+        }
+        let wait = next_poll_ms(POLL_MS, pace.ua_active, false, 0);
+        let ticks = (wait / 250).max(1);
+        for _ in 0..ticks {
+            if worker_stopped(gen) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -210,15 +289,18 @@ fn worker(gen: u32) {
     }
 }
 
-fn poll_once() {
-    let (token, region_dir_ok) = {
-        let g = lock_live();
-        (effective_token(&g.token), !g.dir.is_empty() || true)
-    };
-    let _ = region_dir_ok;
+struct PollPace {
+    ua_active: bool,
+    ua_tried: bool,
+    ua_429: bool,
+}
+
+fn poll_once(ua_allowed: bool) -> PollPace {
+    let token = effective_token(&lock_live().token);
     let now = unix_now();
     refresh_clock(now);
-    match fetch_both(&token) {
+    let fetched = fetch_both(&token, ua_allowed);
+    match fetched.result {
         Ok((feed, source)) => apply_feed(Some(&feed), source, "", false, now),
         Err(e) => {
             // Сеть пропала: журнал не трогаем и не объявляем отбой, если тревога ещё открыта.
@@ -239,6 +321,7 @@ fn poll_once() {
             g.snap = snap;
         }
     }
+    PollPace { ua_active: fetched.ua_active, ua_tried: fetched.ua_tried, ua_429: fetched.ua_429 }
 }
 
 fn replace_elapsed(snap: &str, el: i64) -> String {
@@ -255,23 +338,58 @@ fn replace_elapsed(snap: &str, el: i64) -> String {
     snap.to_string()
 }
 
-fn fetch_both(token: &str) -> Result<(Vec<Oblast>, &'static str), String> {
-    let aiu = if token.is_empty() {
+struct Fetched {
+    result: Result<(Vec<Oblast>, &'static str), String>,
+    ua_active: bool,
+    ua_tried: bool,
+    ua_429: bool,
+}
+
+fn fetch_both(user_token: &str, ua_allowed: bool) -> Fetched {
+    let user_token = user_token.trim();
+    let ua_token = unseal_ua_token();
+    let ua_live = ua_token.trim();
+    let ua_active = user_token.is_empty() && !ua_live.is_empty();
+    let ua_tried = ua_active && ua_allowed;
+    let mut ua_429 = false;
+    let aiu = if user_token.is_empty() {
         None
     } else {
-        http_get(ALERTS_IN_UA, token).ok()
+        match http_get(ALERTS_IN_UA, user_token, true) {
+            Ok(body) => Some(body),
+            Err(_) => None,
+        }
     };
-    let ubi = http_get(UBILLING, "").ok();
-    pick_feed(token, aiu.as_deref(), ubi.as_deref())
+    let ua = if !ua_tried {
+        None
+    } else {
+        match http_get(UKRAINE_ALARM, ua_live, false) {
+            Ok(body) => Some(body),
+            Err(e) => {
+                ua_429 = is_rate_limit(&e);
+                None
+            }
+        }
+    };
+    if let Ok(hit) = pick_feed(user_token, ua_live, aiu.as_deref(), ua.as_deref(), None) {
+        return Fetched { result: Ok(hit), ua_active, ua_tried, ua_429 };
+    }
+    let ubi = http_get(UBILLING, "", false).ok();
+    Fetched {
+        result: pick_feed(user_token, ua_live, aiu.as_deref(), ua.as_deref(), ubi.as_deref()),
+        ua_active,
+        ua_tried,
+        ua_429,
+    }
 }
 
 #[cfg(windows)]
-fn http_get(url: &str, token: &str) -> Result<String, String> {
-    platform::http_get(url, token)
+fn http_get(url: &str, token: &str, bearer: bool) -> Result<String, String> {
+    platform::http_get(url, token, bearer)
 }
 
 #[cfg(not(windows))]
-fn http_get(_url: &str, _token: &str) -> Result<String, String> {
+fn http_get(_url: &str, _token: &str, _bearer: bool) -> Result<String, String> {
     Err("no-winhttp".into())
 }
 
@@ -395,14 +513,102 @@ mod tests {
     #[test]
     fn feed_falls_back_when_token_source_breaks() {
         let ubi = r#"{"states":{"Закарпатська область":{"alertnow":true,"changed":"2026-12-13 08:00:00"}}}"#;
-        let (feed, src) = pick_feed("token", Some("not-json"), Some(ubi)).unwrap();
+        let (feed, src) = pick_feed("token", "ua", Some("not-json"), None, Some(ubi)).unwrap();
         assert_eq!(src, "ubilling");
         assert!(parse::hit_region(&feed, "uzh").unwrap().active);
         let aiu = r#"{"states":{"Львівська область":"active"}}"#;
-        let (feed, src) = pick_feed("token", Some(aiu), Some(ubi)).unwrap();
+        let (feed, src) = pick_feed("token", "ua", Some(aiu), Some(ubi), Some(ubi)).unwrap();
         assert_eq!(src, "alerts.in.ua");
         assert!(parse::hit_region(&feed, "lviv").unwrap().active);
-        assert!(pick_feed("", None, None).is_err());
+        assert!(pick_feed("", "", None, None, None).is_err());
+    }
+
+    #[test]
+    fn ukrainealarm_falls_back_to_ubilling() {
+        let ua = r#"[{"regionId":"11","regionType":"State","regionName":"Закарпатська область","regionEngName":"Zakarpatska oblast","lastUpdate":"2026-12-13T08:00:00Z","activeAlerts":[{"type":"AIR","lastUpdate":"2026-12-13T07:00:00Z"}]}]"#;
+        let ubi = r#"{"states":{"Закарпатська область":{"alertnow":false,"changed":"2026-12-13 08:00:00"}}}"#;
+        let (feed, src) = pick_feed("", "compiled-ua", None, Some(ua), Some(ubi)).unwrap();
+        assert_eq!(src, "ukrainealarm");
+        assert!(parse::hit_region(&feed, "uzh").unwrap().active);
+        assert!(!parse::hit_region(&feed, "kharkiv").unwrap().active);
+
+        let (feed, src) = pick_feed("", "compiled-ua", None, None, Some(ubi)).unwrap();
+        assert_eq!(src, "ubilling");
+        assert!(!parse::hit_region(&feed, "uzh").unwrap().active);
+
+        let (feed, src) = pick_feed("", "compiled-ua", None, Some("not-json"), Some(ubi)).unwrap();
+        assert_eq!(src, "ubilling");
+        assert!(parse::hit_region(&feed, "uzh").is_some());
+
+        let aiu = r#"{"states":{"Львівська область":"active"}}"#;
+        let (_, src) = pick_feed("user-token", "compiled-ua", Some(aiu), Some(ua), Some(ubi)).unwrap();
+        assert_eq!(src, "alerts.in.ua");
+        assert!(pick_feed("", "compiled-ua", None, None, None).is_err());
+        assert!(pick_feed("", "compiled-ua", None, Some("{"), None).is_err());
+    }
+
+    #[test]
+    fn ukrainealarm_header_has_no_bearer_and_pace_backs_off() {
+        let raw = alert_headers("abc", false);
+        assert_eq!(raw, "Accept: application/json\r\nAuthorization: abc\r\n");
+        assert!(!raw.contains("Bearer"));
+        let bearer = alert_headers("abc", true);
+        assert!(bearer.contains("Authorization: Bearer abc\r\n"));
+        assert!(alert_headers("", false).contains("Accept: application/json"));
+        assert!(!alert_headers("", false).contains("Authorization"));
+        assert!(is_rate_limit("http 429"));
+        assert!(!is_rate_limit("http 404"));
+        assert!(!is_rate_limit("http 200"));
+
+        assert_eq!(next_poll_ms(10_000, true, false, 0), 30_000);
+        assert_eq!(next_poll_ms(10_000, false, false, 0), 10_000);
+        assert_eq!(next_poll_ms(30_000, true, false, 0), 30_000);
+        assert!(next_poll_ms(30_000, true, false, 0) >= 25_000);
+        assert_eq!(next_poll_ms(30_000, true, true, 30_000), 60_000);
+        assert_eq!(next_poll_ms(30_000, true, true, 60_000), 120_000);
+        assert_eq!(next_poll_ms(30_000, true, true, 240_000), 300_000);
+        assert_eq!(next_poll_ms(30_000, true, false, 120_000), 30_000);
+        let (ready, back) = schedule_ua(1_000, 30_000, true);
+        assert_eq!(back, 60_000);
+        assert_eq!(ready, 1_060);
+        let (ready, back) = schedule_ua(ready, back, true);
+        assert_eq!(back, 120_000);
+        assert_eq!(ready, 1_180);
+        let (ready, back) = schedule_ua(ready, back, false);
+        assert_eq!(back, 30_000);
+        assert_eq!(ready, 1_180);
+        assert_eq!(next_poll_ms(POLL_MS, true, false, 0), 30_000);
+    }
+
+    #[test]
+    fn compile_time_seal_roundtrip() {
+        let key = [9u8, 8, 7, 6, 5, 4, 3, 2, 1, 0, 11, 22, 33, 44, 55, 66, 77, 88, 99, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25];
+        let salt = [3u8, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3];
+        let plain = b"seal-roundtrip-sample";
+        let ct: Vec<u8> = plain.iter().enumerate().map(|(i, b)| b ^ ua_keystream(&key, &salt, i)).collect();
+        assert_ne!(ct.as_slice(), plain.as_slice());
+        let back: Vec<u8> = ct.iter().enumerate().map(|(i, b)| b ^ ua_keystream(&key, &salt, i)).collect();
+        assert_eq!(back, plain);
+        let trivial: Vec<u8> = plain.iter().enumerate().map(|(i, b)| b ^ key[i % 32] ^ salt[i % 16]).collect();
+        assert_ne!(ct, trivial);
+        assert_ne!(ua_keystream(&key, &salt, 0), ua_keystream(&key, &salt, 1));
+
+        let token = unseal_ua_token();
+        assert_eq!(ua_fnv1a(token.as_bytes()), SEALED_UA_SUM);
+        match std::env::var("SVET_UKRAINEALARM_KEY") {
+            Ok(raw) if !raw.trim().is_empty() => {
+                assert_eq!(token, raw.trim());
+                assert!(SEALED_UA_CT.len() == token.len());
+                assert!(SEALED_UA_CT.windows(token.len()).all(|w| w != token.as_bytes()));
+                assert_ne!(token.as_bytes(), &SEALED_UA_CT[..]);
+            }
+            _ => {
+                assert!(token.is_empty());
+                assert!(SEALED_UA_CT.is_empty());
+                assert!(SEALED_UA_KEY.is_empty());
+                assert!(SEALED_UA_SALT.is_empty());
+            }
+        }
     }
 
     #[test]
@@ -416,7 +622,8 @@ mod tests {
         assert!(snap.contains("\"active\":true"));
         assert!(snap.contains("\"source\":\"ubilling\""));
         assert!(snap.contains("Закарпатська область"));
-        assert!(snap.contains("\"version\":\"1.1.0\""));
+        assert!(snap.contains(&format!("\"version\":\"{FILE_VER}\"")));
+        assert_eq!(FILE_VER, "1.2.0");
         assert!(!snap.contains("\"error\":\"x\""));
     }
 
