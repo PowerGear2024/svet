@@ -66,7 +66,6 @@ func safeWndProc(hwnd, msg, wp, lp uintptr) (ret uintptr) {
 
 var (
 	pSetUnhandledExceptionFilter = kernel32.NewProc("SetUnhandledExceptionFilter")
-	pAddVectoredExceptionHandler = kernel32.NewProc("AddVectoredExceptionHandler")
 	pGetModuleHandleExW          = kernel32.NewProc("GetModuleHandleExW")
 	pGetModuleFileNameW          = kernel32.NewProc("GetModuleFileNameW")
 	pGetCurrentThreadId          = kernel32.NewProc("GetCurrentThreadId")
@@ -74,7 +73,6 @@ var (
 	lastMsg   uintptr // последнее сообщение окна (что делала программа)
 	lastClick string  // последнее нажатие
 	uiThread  uintptr
-	vehLogged bool // сбой уже записан перехватчиком (чтобы не дублировать)
 )
 
 type exceptionRecord struct {
@@ -104,22 +102,11 @@ func moduleOf(addr uintptr) string {
 
 func installExceptionLog() {
 	uiThread = call(pGetCurrentThreadId)
-	// Перехватчик на все потоки, срабатывает раньше фильтра необработанных исключений,
-	// — ловит сбои доступа к памяти даже на чужом потоке и в самом начале запуска.
-	call(pAddVectoredExceptionHandler, 1, newCallback(func(ep *exceptionPointers) uintptr {
-		if !vehLogged && crashFile != nil && ep != nil && ep.Record != nil && ep.Record.Code == 0xC0000005 {
-			vehLogged = true
-			r := ep.Record
-			th := "другой поток"
-			if call(pGetCurrentThreadId) == uiThread {
-				th = "поток окон"
-			}
-			fmt.Fprintf(crashFile, "%s %s СБОЙ 0x%08X в %s (%s); доступ %d к 0x%X; последнее сообщение 0x%X, нажатие %q\n",
-				time.Now().Format(time.RFC3339), appVer, r.Code, moduleOf(r.Address), th, r.Info[0], r.Info[1], lastMsg, lastClick)
-			crashFile.Sync()
-		}
-		return 0 // EXCEPTION_CONTINUE_SEARCH: пусть обработка идёт дальше
-	}))
+	// Только фильтр НЕобработанных исключений (последний шанс, когда процесс уже
+	// всё равно падает). Не ставим перехватчик на все исключения (vectored):
+	// он срабатывал бы и на штатные «первой руки» исключения — в т.ч. при
+	// горячей замене DLL — и выполнение кода Go в контексте исключения
+	// намертво вешало поток окон (зависание вместо падения).
 	call(pSetUnhandledExceptionFilter, newCallback(func(ep *exceptionPointers) uintptr {
 		if crashFile != nil && ep != nil && ep.Record != nil {
 			r := ep.Record
