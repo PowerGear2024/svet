@@ -44,6 +44,7 @@ type Config struct {
 	UsageOff   bool   `json:"usage_off"`             // не считать использование ПК (svetstat.dll)
 	AlertOn    bool   `json:"alert_on"`              // модуль воздушных тревог (svetalert.dll)
 	GuardOn    bool   `json:"guard_on"`              // модуль сторожа (svetguard.dll)
+	ProtectOff bool   `json:"protect_off"`           // ВЫКЛ. защиту (svetprotect.dll); по умолчанию включена
 	AlertToken string `json:"alert_token,omitempty"` // необязательный ключ alerts.in.ua
 	Pinned     bool   `json:"pinned"`                // окно закреплено поверх остальных и не прячется при клике мимо
 	// PinX, PinY — куда перетащили закреплённое окно (экранные пиксели, левый верхний угол).
@@ -937,6 +938,8 @@ func hiconFrom(img *image.NRGBA) uintptr {
 var (
 	pFindWindow                = user32.NewProc("FindWindowW")
 	pGetWindowThreadProcessId  = user32.NewProc("GetWindowThreadProcessId")
+	pEnumWindows               = user32.NewProc("EnumWindows")
+	pIsHungAppWindow           = user32.NewProc("IsHungAppWindow")
 	pOpenProcess               = kernel32.NewProc("OpenProcess")
 	pTerminateProcess          = kernel32.NewProc("TerminateProcess")
 	pQueryFullProcessImageName = kernel32.NewProc("QueryFullProcessImageNameW")

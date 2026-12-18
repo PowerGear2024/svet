@@ -32,9 +32,9 @@ jobs:
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "Свет $ver" --notes "Свет $ver"
           fi
-          for f in app/dist/Svet.exe app/dist/svetstat.dll app/dist/svetalert.dll app/dist/svetguard.dll app/dist/latest.json; do
+          for f in app/dist/Svet.exe app/dist/svetstat.dll app/dist/svetalert.dll app/dist/svetguard.dll app/dist/svetprotect.dll app/dist/latest.json; do
             test -f "$f" || { echo "нет $f"; exit 1; }
           done
-          gh release upload "$tag" app/dist/Svet.exe app/dist/svetstat.dll app/dist/svetalert.dll app/dist/svetguard.dll app/dist/latest.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$tag" app/dist/Svet.exe app/dist/svetstat.dll app/dist/svetalert.dll app/dist/svetguard.dll app/dist/svetprotect.dll app/dist/latest.json --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --latest --prerelease=false
           echo "готово"

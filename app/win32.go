@@ -284,6 +284,40 @@ func autostartEnabled() bool {
 	return call(pRegQueryValue, h, wptr(runName), 0, 0, 0, 0) == 0
 }
 
+// ---------- сторож: не отвечает ли окно рабочего процесса ----------
+//
+// Сторож ловит обычные сбои по коду выхода, но зависший процесс не выходит —
+// у него нет кода. childHung находит верхнее окно рабочего процесса по его PID
+// и спрашивает Windows, отвечает ли оно (IsHungAppWindow). Обратный вызов для
+// EnumWindows создаётся один раз: syscall.NewCallback нельзя звать в цикле.
+
+var (
+	hungPID   uint32
+	hungFound uintptr
+	hungEnum  = newCallback(func(h, _ uintptr) uintptr {
+		var wp uint32
+		call(pGetWindowThreadProcessId, h, uintptr(unsafe.Pointer(&wp)))
+		if wp == hungPID {
+			hungFound = h
+			return 0 // нашли — остановить перебор
+		}
+		return 1 // продолжать
+	})
+)
+
+func childHung(pid uint32) bool {
+	if pid == 0 || hungEnum == 0 {
+		return false
+	}
+	hungPID = pid
+	hungFound = 0
+	call(pEnumWindows, hungEnum, 0)
+	if hungFound == 0 {
+		return false // окна ещё нет (ранний старт) — не считаем зависанием
+	}
+	return call(pIsHungAppWindow, hungFound) != 0
+}
+
 // ---------- питание ----------
 
 // acOnline: 1 — от сети, 0 — от батареи, -1 — неизвестно; hasBattery — есть ли батарея вообще.

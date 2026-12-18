@@ -183,6 +183,8 @@ func moduleEnabled(id string) bool {
 		return alertOn()
 	case "svetguard":
 		return guardOn()
+	case "svetprotect":
+		return protectOn()
 	case "svetstat":
 		return usageOn()
 	}
@@ -195,6 +197,8 @@ func moduleRunning(id string) bool {
 		return alertOK
 	case "svetguard":
 		return guardOK
+	case "svetprotect":
+		return protectOK
 	case "svetstat":
 		return usageOK
 	}
@@ -295,6 +299,8 @@ var stageInstall = func(id string, body []byte) (handled, ok bool) {
 		return true, alertInstall(body)
 	case "svetguard":
 		return true, guardInstall(body)
+	case "svetprotect":
+		return true, protectInstall(body)
 	default:
 		return false, false
 	}
@@ -491,7 +497,7 @@ func moduleKick(id string) {
 }
 
 func updStageExtras(p updPayload) {
-	for _, id := range []string{"svetalert", "svetguard"} {
+	for _, id := range []string{"svetalert", "svetguard", "svetprotect"} {
 		if !moduleEnabled(id) {
 			continue
 		}
@@ -535,6 +541,9 @@ func installStaged(it stagedMod) bool {
 		if it.id == "svetguard" {
 			title = "Модуль сторожа обновлён"
 		}
+		if it.id == "svetprotect" {
+			title = "Модуль защиты обновлён"
+		}
 		t, b, badge := formatUpdateNotice(title, it.from, it.meta.Version, it.meta.Notes)
 		queueNotice(t, b, badge)
 	}
@@ -573,6 +582,9 @@ func modulesStart() {
 	if guardOn() {
 		moduleKick("svetguard")
 	}
+	if protectOn() {
+		moduleKick("svetprotect")
+	}
 }
 
 func modulesTick(now time.Time) {
@@ -582,12 +594,18 @@ func modulesTick(now time.Time) {
 	if modTakeLoad("svetguard") {
 		guardLoad()
 	}
+	if modTakeLoad("svetprotect") {
+		protectLoad()
+	}
 	applyStaged(now, updQuiet(now))
 	if alertOK {
 		alertTick()
 	}
 	if guardOK {
 		guardTick()
+	}
+	if protectOK {
+		protectTick()
 	}
 }
 

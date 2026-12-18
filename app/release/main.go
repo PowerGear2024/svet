@@ -93,6 +93,7 @@ func main() {
 		dllPath := fs.String("dll", "", "путь к svetstat.dll (пусто — найти рядом)")
 		alertPath := fs.String("alert", "", "путь к svetalert.dll")
 		guardPath := fs.String("guard", "", "путь к svetguard.dll")
+		protectPath := fs.String("protect", "", "путь к svetprotect.dll")
 		fs.Parse(os.Args[2:])
 		if fs.NArg() != 1 || *repo == "" {
 			die("нужно: sign -repo владелец/репозиторий [флаги] Свет.exe")
@@ -123,6 +124,7 @@ func main() {
 			{"svetstat", *dllPath, "svetstat.dll"},
 			{"svetalert", *alertPath, "svetalert.dll"},
 			{"svetguard", *guardPath, "svetguard.dll"},
+			{"svetprotect", *protectPath, "svetprotect.dll"},
 		}
 		found := map[string][]byte{}
 		for _, w := range want {
@@ -189,7 +191,7 @@ func main() {
 			die("dist записался не так")
 		}
 		fmt.Printf("готово: версия %s, тег %s, exe %d Б sha %s, модули %s\n", ver, t, len(body), p.SHA256[:16], strings.Join(names, ", "))
-		fmt.Printf("выложить: gh release create %s dist\\Svet.exe dist\\svetstat.dll dist\\svetalert.dll dist\\svetguard.dll dist\\latest.json --repo %s --title \"Свет %s\" --notes %q\n", t, *repo, ver, *ru)
+		fmt.Printf("выложить: gh release create %s dist\\Svet.exe dist\\svetstat.dll dist\\svetalert.dll dist\\svetguard.dll dist\\svetprotect.dll dist\\latest.json --repo %s --title \"Свет %s\" --notes %q\n", t, *repo, ver, *ru)
 	default:
 		die("команды: keygen | sign")
 	}

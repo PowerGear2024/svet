@@ -16,7 +16,7 @@ import (
 // FreeLibrary: новая сборка ложится рядом как svetalert-<sha8>.dll, старый
 // модуль остаётся в адресном пространстве до выхода процесса.
 
-var versionedDLLRe = regexp.MustCompile(`^(?i)svet(stat|alert|guard)-[0-9a-f]{8}\.dll$`)
+var versionedDLLRe = regexp.MustCompile(`^(?i)svet(stat|alert|guard|protect)-[0-9a-f]{8}\.dll$`)
 
 type parkedMod struct {
 	mod  uintptr
@@ -34,7 +34,7 @@ func parkDLL(mod uintptr, lock winHandle) {
 
 func versionedDLLName(id, sha string) string {
 	sha = strings.ToLower(strings.TrimSpace(sha))
-	if len(sha) < 8 || (id != "svetstat" && id != "svetalert" && id != "svetguard") {
+	if len(sha) < 8 || (id != "svetstat" && id != "svetalert" && id != "svetguard" && id != "svetprotect") {
 		return ""
 	}
 	for _, c := range sha[:8] {
@@ -64,6 +64,8 @@ func moduleLoadedPath(id string) string {
 		return guardPath
 	case "svetstat":
 		return usagePath
+	case "svetprotect":
+		return protectPath
 	}
 	return ""
 }
@@ -158,7 +160,7 @@ func cleanupVersionedDLLs() {
 		return
 	}
 	keep := map[string]bool{}
-	for _, id := range []string{"svetstat", "svetalert", "svetguard"} {
+	for _, id := range []string{"svetstat", "svetalert", "svetguard", "svetprotect"} {
 		if n := activeDLLName(id); n != "" {
 			keep[strings.ToLower(n)] = true
 		}

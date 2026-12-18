@@ -46,10 +46,43 @@ func runGuard() bool {
 		if err != nil {
 			return false // не вышло — работаем как раньше, одним процессом
 		}
-		st, _ := p.Wait()
+		// Ждём выхода рабочего процесса, но параллельно следим, не зависло ли его
+		// окно: у зависшего процесса нет кода выхода, поэтому обычная проверка его
+		// не ловит. Если окно не отвечает дольше 20 секунд — убиваем, и дальше это
+		// считается сбоем с перезапуском.
+		exited := make(chan int, 1)
+		go func() {
+			st, _ := p.Wait()
+			c := -1
+			if st != nil {
+				c = st.ExitCode()
+			}
+			exited <- c
+		}()
 		code := -1
-		if st != nil {
-			code = st.ExitCode()
+		var hungSince time.Time
+	watch:
+		for {
+			select {
+			case code = <-exited:
+				break watch
+			case <-time.After(2 * time.Second):
+				if childHung(uint32(p.Pid)) {
+					if hungSince.IsZero() {
+						hungSince = time.Now()
+					} else if time.Since(hungSince) > 20*time.Second {
+						if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
+							fmt.Fprintf(f, "%s сторож: окно не отвечает более 20 с — перезапуск\n", time.Now().Format(time.RFC3339))
+							f.Close()
+						}
+						p.Kill()
+						code = <-exited
+						break watch
+					}
+				} else {
+					hungSince = time.Time{}
+				}
+			}
 		}
 		if code == 0 {
 			return true
