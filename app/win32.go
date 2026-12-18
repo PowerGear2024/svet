@@ -234,12 +234,29 @@ type BITMAPINFOHEADER struct {
 
 const HKEY_CURRENT_USER = 0x80000001
 const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
+
+// Диспетчер задач хранит здесь отметку «включено/отключено» для элементов Run.
+// Если пользователь (или «оптимизатор») отключил запуск, запись в Run остаётся,
+// но Windows её игнорирует. При включении автозапуска снимаем эту отметку.
+const runApprovedKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`
 const runName = "SvetUzhgorod"
 
 func openRunKey() (uintptr, bool) {
 	var h uintptr
 	r := call(pRegCreateKeyEx, HKEY_CURRENT_USER, wptr(runKey), 0, 0, 0, 0xF003F /*KEY_ALL_ACCESS*/, 0, uintptr(unsafe.Pointer(&h)), 0)
 	return h, r == 0
+}
+
+// clearStartupDisabled помечает автозапуск как включённый в StartupApproved\Run
+// (первый байт 0x02 = включено; 0x03 и т.п. = отключено).
+func clearStartupDisabled() {
+	var h uintptr
+	if call(pRegCreateKeyEx, HKEY_CURRENT_USER, wptr(runApprovedKey), 0, 0, 0, 0xF003F, 0, uintptr(unsafe.Pointer(&h)), 0) != 0 {
+		return
+	}
+	defer call(pRegCloseKey, h)
+	v := [12]byte{0x02} // 02 00 00 … — Windows считает элемент включённым
+	call(pRegSetValueEx, h, wptr(runName), 0, 3 /*REG_BINARY*/, uintptr(unsafe.Pointer(&v[0])), uintptr(len(v)))
 }
 
 func setAutostart(on bool, exe string) bool {
@@ -254,6 +271,7 @@ func setAutostart(on bool, exe string) bool {
 	}
 	v, _ := utf16FromString(`"` + exe + `" --autostart`)
 	r := call(pRegSetValueEx, h, wptr(runName), 0, 1 /*REG_SZ*/, uintptr(unsafe.Pointer(&v[0])), uintptr(len(v)*2))
+	clearStartupDisabled() // снять отметку «отключено» в Диспетчере задач
 	return r == 0
 }
 

@@ -180,26 +180,36 @@ func drawBarChart(c canvas, sk skin, x, y, w float64, d mainData, now time.Time)
 	}
 	c.text("00:00", x, barY+14, 42, 16, 10, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER)
 	c.text("24:00", x+w-42, barY+14, 42, 16, 10, fRegular, sk.dim, DT_SINGLELINE|DT_VCENTER|DT_RIGHT)
-	// подписи границ отключений, если не наезжают на 00:00 / 24:00 и друг на друга
-	used := []float64{x + 28, x + w - 28}
+	// под каждым отключением — диапазон «15:00–17:30» по центру сегмента,
+	// если не наезжает на 00:00 / 24:00 и на соседние подписи
+	used := []float64{x + 24, x + w - 24}
 	for _, seg := range iv {
-		for _, m := range []int{seg.A, seg.B} {
-			if m <= 0 || m >= 1440 {
-				continue
-			}
-			lx := x + w*float64(m)/1440
-			ok := true
-			for _, u := range used {
-				if math.Abs(lx-u) < 46 {
-					ok = false
-				}
-			}
-			if !ok {
-				continue
-			}
-			used = append(used, lx)
-			c.text(hhmm(m), lx-22, barY+14, 44, 16, 10, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
+		a, b := clampMin(seg.A), clampMin(seg.B)
+		if b <= a {
+			continue
 		}
+		mid := x + w*float64(a+b)/2880 // центр сегмента: (a+b)/2 / 1440
+		lab := hhmm(seg.A) + "–" + hhmm(seg.B)
+		lw := textW(lab, 10, fRegular)
+		lx := mid - lw/2
+		if lx < x {
+			lx = x
+		}
+		if lx+lw > x+w {
+			lx = x + w - lw
+		}
+		cen := lx + lw/2
+		ok := true
+		for _, u := range used {
+			if math.Abs(cen-u) < lw/2+36 {
+				ok = false
+			}
+		}
+		if !ok {
+			continue
+		}
+		used = append(used, cen)
+		c.text(lab, lx, barY+14, lw, 16, 10, fRegular, sk.sub, DT_SINGLELINE|DT_VCENTER|DT_CENTER)
 	}
 	ry := y + chartTopH() + chartGap
 	limit := chartRowsN(len(iv))

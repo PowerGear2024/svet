@@ -16,7 +16,7 @@ import (
 
 const (
 	ringMid        = 64.0
-	ringThick      = 12.0
+	ringThick      = 9.0
 	ringLabelR     = 86.0
 	ringLabelW     = 44.0
 	ringLabelH     = 18.0
@@ -597,12 +597,11 @@ func (c canvas) ringHoverArc(cx, cy float64, slot int, cl col) {
 }
 
 func (c canvas) ringTrack(cx, cy float64, dark bool) {
-	outer, groove := col(0x0C1018), col(0x1C2433)
+	groove := col(0x171F2C)
 	if !dark {
-		outer, groove = 0xC9D2E3, 0xF4F7FB
+		groove = 0xE7ECF4
 	}
-	c.strokeCircle(cx, cy, ringMid, ringThick+6.4, outer, 255)
-	c.strokeCircle(cx, cy, ringMid, ringThick+3.1, groove, 255)
+	c.strokeCircle(cx, cy, ringMid, ringThick+2.5, groove, 255) // одна тонкая канавка
 }
 
 func (c canvas) ringNowDot(cx, cy float64, off, maybe []Interval, phase float64, dark bool, now time.Time) {
@@ -639,23 +638,18 @@ func (c canvas) ringTip(sk skin, x, y, w float64, slot int, off, maybe []Interva
 func drawRingChart(c canvas, sk skin, x, y, w float64, d mainData, now time.Time) {
 	cx, cy := ringCenter(x, y, w)
 	dark := ringDarkSkin(sk)
-	phase := ringPhaseNow()
 	off, maybe := d.day, d.maybe
 
-	glowK := 1.0
-	if phase >= 0 {
-		glowK = 0.86 + 0.14*ringBreathK(true, animSec())
-	}
-	c.ringSweep(cx, cy, ringThick+16, 0.48*glowK, off, maybe, phase, dark)
-	c.ringSweep(cx, cy, ringThick+7, 0.86*glowK, off, maybe, phase, dark)
+	// Одно тонкое чистое кольцо: канавка-основа и сплошной цветной обод, без ореола
+	// и мерцания (phase = -1).
 	c.ringTrack(cx, cy, dark)
-	c.ringSweep(cx, cy, ringThick, 0, off, maybe, phase, dark)
+	c.ringSweep(cx, cy, ringThick, 0, off, maybe, -1, dark)
 	liveMin := float64(now.Hour()*60 + now.Minute())
 	if slot, ok := ringHoverSlot(); ok {
 		c.ringHoverArc(cx, cy, slot, ringLiveColor(float64(slot*30+15), off, maybe, dark))
 	}
 	if tab == 0 {
-		c.ringNowDot(cx, cy, off, maybe, phase, dark, now)
+		c.ringNowDot(cx, cy, off, maybe, -1, dark, now)
 	}
 	for _, h := range ringHourLabs {
 		l, tp, r, b := ringLabelBox(x, y, w, h.hour)

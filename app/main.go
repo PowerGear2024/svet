@@ -139,6 +139,13 @@ func main() {
 		return
 	}
 
+	// Журнал сбоев — как можно раньше: ловить ошибки ещё при инициализации графики
+	// и загрузке библиотек, а не только после полного запуска.
+	cfgBase, _ := os.UserConfigDir()
+	cfgDir = filepath.Join(cfgBase, "SvetUzhgorod")
+	os.MkdirAll(cfgDir, 0755)
+	crashLogInit()
+
 	quitMsg = call(pRegisterWindowMessage, wptr("SvetUzhgorod.Quit"))
 	_, _, e := pCreateMutex.Call(0, 0, wptr("SvetUzhgorod.SingleInstance"))
 	if e == syscall.Errno(183) { // уже запущена — новая версия заменяет старую
@@ -152,11 +159,7 @@ func main() {
 
 	exePath, _ = os.Executable()
 	startOldExeCleanup()
-	base, _ := os.UserConfigDir()
-	cfgDir = filepath.Join(base, "SvetUzhgorod")
-	os.MkdirAll(cfgDir, 0755)
 	cleanupVersionedDLLs()
-	crashLogInit()
 	firstRun := false
 	if _, err := os.Stat(filepath.Join(cfgDir, "config.json")); os.IsNotExist(err) {
 		firstRun = true
