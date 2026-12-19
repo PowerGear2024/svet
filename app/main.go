@@ -124,6 +124,10 @@ func main() {
 		os.Stdout.WriteString(appVer + "\n")
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--watchdog" {
+		runWatchdog() // короткоживущий сторож из задачи: поднять программу, если не запущена
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--selftest" {
 		os.Exit(selfTest()) // пробный запуск перед установкой обновления
 	}

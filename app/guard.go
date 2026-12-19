@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -34,11 +35,22 @@ func runGuard() bool {
 	}
 	base, _ := os.UserConfigDir()
 	logPath := filepath.Join(base, "SvetUzhgorod", "crash.log")
+	safeFlag := filepath.Join(base, "SvetUzhgorod", "safe.flag")
 	call(pSetPriorityClass, ^uintptr(0), 0x4000) // сторожу хватит малого: BELOW_NORMAL
+
+	// Если эта версия уже падала в режиме ускорения — сразу стартуем безопасно и
+	// тихо (без повторного сбоя и пугающего уведомления). Новая версия в файле не
+	// записана, поэтому ускорение пробуется заново — вдруг гонка уже исправлена.
+	if data, err := os.ReadFile(safeFlag); err == nil && strings.TrimSpace(string(data)) == appVer {
+		safeMode = true
+	}
 
 	args := []string{exe, "--child"}
 	if autoStart {
 		args = append(args, "--autostart")
+	}
+	if safeMode {
+		args = append(args, "--safe") // первый запуск сразу безопасный, но без --restarted (тихо)
 	}
 	var crashes []time.Time
 	for {
@@ -110,6 +122,8 @@ func runGuard() bool {
 		if uint32(code) == 0xC0000005 || safeMode {
 			safeMode = true // сбой внутри Windows — дальше в безопасном режиме
 			args = append(args, "--safe")
+			// запомнить, чтобы следующие загрузки стартовали безопасно без повторного сбоя
+			os.WriteFile(safeFlag, []byte(appVer), 0644)
 		}
 	}
 }

@@ -10,8 +10,8 @@ import (
 
 // Версия — держать равной appVer в ui.go.
 const (
-	verMajor, verMinor = 2, 21
-	verText            = "2.21"
+	verMajor, verMinor = 2, 22
+	verText            = "2.22"
 )
 
 var verStrings = [][2]string{

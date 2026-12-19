@@ -18,7 +18,7 @@
 //! svetprotect_shutdown(). Потоков не создаёт. При panic=abort код не паникует.
 
 pub const API: u32 = 1;
-pub const FILE_VER: &str = "1.1.0";
+pub const FILE_VER: &str = "1.2.0";
 
 #[no_mangle]
 pub extern "C" fn svetprotect_version() -> u32 {
@@ -44,8 +44,7 @@ struct Cfg {
     exe: String,
     backup: String,
     autostart: bool,
-    taskname: String,
-    taskxml: String,
+    tasks: Vec<(String, String)>, // (имя задачи, путь к XML)
     files: Vec<String>,
     st: Status,
 }
@@ -83,8 +82,7 @@ fn parse_cfg(text: &str, c: &mut Cfg) {
     c.exe.clear();
     c.backup.clear();
     c.autostart = false;
-    c.taskname.clear();
-    c.taskxml.clear();
+    c.tasks.clear();
     c.files.clear();
     for line in text.lines() {
         let line = line.trim();
@@ -94,8 +92,16 @@ fn parse_cfg(text: &str, c: &mut Cfg) {
             "exe" => c.exe = v,
             "backup" => c.backup = v,
             "autostart" => c.autostart = v == "1" || v.eq_ignore_ascii_case("true"),
-            "taskname" => c.taskname = v,
-            "taskxml" => c.taskxml = v,
+            "task" => {
+                // формат: имя|путь-к-xml
+                if let Some((name, xml)) = v.split_once('|') {
+                    let name = name.trim().to_string();
+                    let xml = xml.trim().to_string();
+                    if !name.is_empty() && !xml.is_empty() {
+                        c.tasks.push((name, xml));
+                    }
+                }
+            }
             "file" => {
                 if !v.is_empty() {
                     c.files.push(v);
@@ -140,8 +146,9 @@ pub extern "C" fn svetprotect_tick() -> i32 {
         // удалённой задачи в пределах полуминуты, без лишних запусков schtasks.
         if c.st.task_try_at == 0 || c.st.ticks.wrapping_sub(c.st.task_try_at) >= 15 {
             c.st.task_try_at = c.st.ticks;
-            if plat::ensure_task(&c) {
-                c.st.task_fixed = c.st.task_fixed.wrapping_add(1);
+            let n = plat::ensure_tasks(&c);
+            if n > 0 {
+                c.st.task_fixed = c.st.task_fixed.wrapping_add(n);
                 bits |= 8;
             }
         }
@@ -429,27 +436,37 @@ mod plat {
         }
     }
 
-    /// Восстанавливает задачу Планировщика, если её удалили извне. Создаёт из того
-    /// же XML, что пишет программа. Если автозапуск выключен, нет имени/шаблона или
-    /// задача на месте — ничего не делает. Возвращает true, если пришлось создать.
-    pub fn ensure_task(c: &Cfg) -> bool {
-        if !c.autostart || c.taskname.is_empty() || c.taskxml.is_empty() {
-            return false;
+    /// Восстанавливает задачи Планировщика, удалённые извне. Создаёт каждую из того
+    /// же XML, что пишет программа. Пропускает, если автозапуск выключен, нет
+    /// шаблона или задача на месте. Возвращает число воссозданных задач.
+    pub fn ensure_tasks(c: &Cfg) -> u32 {
+        if !c.autostart {
+            return 0;
         }
-        if !Path::new(&c.taskxml).exists() {
-            return false; // нет шаблона — нечем воссоздавать
+        let mut n = 0u32;
+        for (name, xml) in &c.tasks {
+            if name.is_empty() || xml.is_empty() {
+                continue;
+            }
+            if !Path::new(xml).exists() {
+                continue; // нет шаблона — нечем воссоздавать
+            }
+            if task_registered(name) {
+                continue; // задача на месте
+            }
+            let ok = match Command::new("schtasks")
+                .args(["/Create", "/TN", name, "/XML", xml, "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                Ok(o) => o.status.success(),
+                Err(_) => false,
+            };
+            if ok {
+                n = n.wrapping_add(1);
+            }
         }
-        if task_registered(&c.taskname) {
-            return false; // задача на месте
-        }
-        match Command::new("schtasks")
-            .args(["/Create", "/TN", &c.taskname, "/XML", &c.taskxml, "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
-            Ok(o) => o.status.success(),
-            Err(_) => false,
-        }
+        n
     }
 
     fn file_name(p: &str) -> Option<String> {

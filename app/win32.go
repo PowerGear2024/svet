@@ -59,6 +59,7 @@ var (
 
 	pGetModuleHandle      = kernel32.NewProc("GetModuleHandleW")
 	pCreateMutex          = kernel32.NewProc("CreateMutexW")
+	pOpenMutex            = kernel32.NewProc("OpenMutexW")
 	pGetSystemPowerStatus = kernel32.NewProc("GetSystemPowerStatus")
 	pSetPriorityClass     = kernel32.NewProc("SetPriorityClass")
 
@@ -267,11 +268,12 @@ func clearStartupDisabled() {
 // создать не удалось; при успехе задачи Run-ключ убираем, чтобы не запускалось дважды.
 func setAutostart(on bool, exe string) bool {
 	if !on {
-		deleteLogonTask()
+		removeAutostartTasks()
 		delRunValue()
 		return true
 	}
-	if createLogonTask(exe) {
+	if installLogonTask(exe) {
+		installWatchdogTask(exe) // дополнительный сторож; не критично, если не выйдет
 		delRunValue()
 	} else {
 		setRunValue(exe)
@@ -283,7 +285,7 @@ func setAutostart(on bool, exe string) bool {
 // факт наличия XML-шаблона задачи (его пишет createLogonTask, удаляет — выключение);
 // задача в реестре и старый Run-ключ учитываются для совместимости и миграции.
 func autostartEnabled() bool {
-	return taskWanted() || taskExists() || runValueExists()
+	return taskWanted() || taskExists(taskSchedName) || runValueExists()
 }
 
 func runValueExists() bool {
@@ -316,14 +318,25 @@ func setRunValue(exe string) bool {
 
 // taskExists — зарегистрирована ли задача в Планировщике (ветка Tree читается
 // обычным пользователем, процесс не порождаем).
-func taskExists() bool {
+func taskExists(name string) bool {
 	var h uintptr
-	key := `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\` + taskSchedName
+	key := `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\` + name
 	if call(pRegOpenKeyEx, HKEY_LOCAL_MACHINE, wptr(key), 0, 0x20019 /*KEY_READ*/, uintptr(unsafe.Pointer(&h))) != 0 {
 		return false
 	}
 	call(pRegCloseKey, h)
 	return true
+}
+
+// instanceRunning — работает ли уже рабочий процесс (по его mutex одиночного
+// запуска). Процесс не создаём — только проверяем.
+func instanceRunning() bool {
+	h := call(pOpenMutex, 0x00100000 /*SYNCHRONIZE*/, 0, wptr("SvetUzhgorod.SingleInstance"))
+	if h != 0 {
+		call(pCloseHandle, h)
+		return true
+	}
+	return false
 }
 
 // ---------- сторож: не отвечает ли окно рабочего процесса ----------
