@@ -50,6 +50,8 @@ func protectCfgString() string {
 	} else {
 		b.WriteString("autostart=0\n")
 	}
+	b.WriteString("taskname=" + taskSchedName + "\n")
+	b.WriteString("taskxml=" + taskXMLPath() + "\n")
 	for _, f := range protectFiles() {
 		b.WriteString("file=" + f + "\n")
 	}

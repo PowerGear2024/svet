@@ -18,7 +18,7 @@
 //! svetprotect_shutdown(). Потоков не создаёт. При panic=abort код не паникует.
 
 pub const API: u32 = 1;
-pub const FILE_VER: &str = "1.0.0";
+pub const FILE_VER: &str = "1.1.0";
 
 #[no_mangle]
 pub extern "C" fn svetprotect_version() -> u32 {
@@ -31,6 +31,8 @@ use std::sync::{Mutex, OnceLock};
 struct Status {
     armed: bool,
     autostart_fixed: u32,
+    task_fixed: u32,
+    task_try_at: u32,
     restored: u32,
     backed_up: u32,
     ticks: u32,
@@ -42,6 +44,8 @@ struct Cfg {
     exe: String,
     backup: String,
     autostart: bool,
+    taskname: String,
+    taskxml: String,
     files: Vec<String>,
     st: Status,
 }
@@ -79,6 +83,8 @@ fn parse_cfg(text: &str, c: &mut Cfg) {
     c.exe.clear();
     c.backup.clear();
     c.autostart = false;
+    c.taskname.clear();
+    c.taskxml.clear();
     c.files.clear();
     for line in text.lines() {
         let line = line.trim();
@@ -88,6 +94,8 @@ fn parse_cfg(text: &str, c: &mut Cfg) {
             "exe" => c.exe = v,
             "backup" => c.backup = v,
             "autostart" => c.autostart = v == "1" || v.eq_ignore_ascii_case("true"),
+            "taskname" => c.taskname = v,
+            "taskxml" => c.taskxml = v,
             "file" => {
                 if !v.is_empty() {
                     c.files.push(v);
@@ -128,6 +136,15 @@ pub extern "C" fn svetprotect_tick() -> i32 {
             c.st.autostart_fixed = c.st.autostart_fixed.wrapping_add(1);
             bits |= 1;
         }
+        // задачу Планировщика проверяем не каждый тик, а раз в ~15 — восстановление
+        // удалённой задачи в пределах полуминуты, без лишних запусков schtasks.
+        if c.st.task_try_at == 0 || c.st.ticks.wrapping_sub(c.st.task_try_at) >= 15 {
+            c.st.task_try_at = c.st.ticks;
+            if plat::ensure_task(&c) {
+                c.st.task_fixed = c.st.task_fixed.wrapping_add(1);
+                bits |= 8;
+            }
+        }
         let (restored, name) = plat::restore_missing(&c);
         if restored > 0 {
             c.st.restored = c.st.restored.wrapping_add(restored);
@@ -164,11 +181,12 @@ fn json_escape(s: &str) -> String {
 
 fn status_json(c: &Cfg) -> String {
     format!(
-        "{{\"ok\":true,\"version\":\"{}\",\"armed\":{},\"autostart\":{},\"autostart_fixed\":{},\"restored\":{},\"backed_up\":{},\"ticks\":{},\"files\":{},\"backup\":\"{}\",\"last_restored\":\"{}\"}}",
+        "{{\"ok\":true,\"version\":\"{}\",\"armed\":{},\"autostart\":{},\"autostart_fixed\":{},\"task_fixed\":{},\"restored\":{},\"backed_up\":{},\"ticks\":{},\"files\":{},\"backup\":\"{}\",\"last_restored\":\"{}\"}}",
         FILE_VER,
         c.st.armed,
         c.autostart,
         c.st.autostart_fixed,
+        c.st.task_fixed,
         c.st.restored,
         c.st.backed_up,
         c.st.ticks,
@@ -204,14 +222,19 @@ mod plat {
     use super::Cfg;
     use std::ffi::c_void;
     use std::fs;
+    use std::os::windows::process::CommandExt;
     use std::path::Path;
+    use std::process::Command;
 
     // HKEY_CURRENT_USER = (ULONG_PTR)(LONG)0x80000001 — расширяем со знаком на x64.
     const HKEY_CURRENT_USER: usize = 0x80000001u32 as i32 as isize as usize;
+    const HKEY_LOCAL_MACHINE: usize = 0x80000002u32 as i32 as isize as usize;
     const KEY_ALL_ACCESS: u32 = 0xF003F;
+    const KEY_READ: u32 = 0x20019;
     const REG_SZ: u32 = 1;
     const REG_BINARY: u32 = 3;
     const ERROR_SUCCESS: u32 = 0;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const APPROVED_KEY: &str =
@@ -248,6 +271,7 @@ mod plat {
             len: u32,
         ) -> u32;
         fn RegCloseKey(key: usize) -> u32;
+        fn RegOpenKeyExW(key: usize, sub: *const u16, opt: u32, sam: u32, out: *mut usize) -> u32;
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -356,7 +380,10 @@ mod plat {
         }
     }
 
-    /// Держит автозапуск. Возвращает true, если что-то пришлось поправить.
+    /// Чинит автозапуск через Run-ключ — но только ПОЧИНКОЙ уже существующего
+    /// значения, не создавая его заново. Основной способ теперь — задача
+    /// Планировщика (ensure_task); при переходе на неё программа убирает Run-ключ,
+    /// и воскрешать его здесь нельзя, иначе программа запускалась бы дважды.
     /// Если пользователь сам выключил автозапуск (autostart=0) — ничего не делаем.
     pub fn ensure_autostart(c: &Cfg) -> bool {
         if !c.autostart || c.exe.is_empty() {
@@ -365,20 +392,64 @@ mod plat {
         let mut fixed = false;
         let want = format!("\"{}\" --autostart", c.exe);
         if let Some(k) = open_create(RUN_KEY) {
-            let cur = query_sz(&k, RUN_NAME).unwrap_or_default();
-            if !cur.eq_ignore_ascii_case(&want) {
-                fixed |= set_sz(&k, RUN_NAME, &want);
-            }
-        }
-        if let Some(k) = open_create(APPROVED_KEY) {
-            // Правим, только если отметка есть и помечена «отключено» (нечётный байт).
-            if let Some(b) = query_first_byte(&k, RUN_NAME) {
-                if b & 1 == 1 {
-                    fixed |= set_enabled(&k, RUN_NAME);
+            // Только если значение Run УЖЕ есть (используется запасной путь).
+            if let Some(cur) = query_sz(&k, RUN_NAME) {
+                if !cur.eq_ignore_ascii_case(&want) {
+                    fixed |= set_sz(&k, RUN_NAME, &want);
+                }
+                if let Some(k2) = open_create(APPROVED_KEY) {
+                    if let Some(b) = query_first_byte(&k2, RUN_NAME) {
+                        if b & 1 == 1 {
+                            fixed |= set_enabled(&k2, RUN_NAME);
+                        }
+                    }
                 }
             }
         }
         fixed
+    }
+
+    /// Зарегистрирована ли задача в Планировщике (ветка Tree читается обычным
+    /// пользователем — процесс не порождаем).
+    fn task_registered(name: &str) -> bool {
+        let sub = format!(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\{}",
+            name
+        );
+        let w = wide(&sub);
+        let mut h: usize = 0;
+        let r = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, w.as_ptr(), 0, KEY_READ, &mut h) };
+        if r == ERROR_SUCCESS {
+            unsafe {
+                RegCloseKey(h);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Восстанавливает задачу Планировщика, если её удалили извне. Создаёт из того
+    /// же XML, что пишет программа. Если автозапуск выключен, нет имени/шаблона или
+    /// задача на месте — ничего не делает. Возвращает true, если пришлось создать.
+    pub fn ensure_task(c: &Cfg) -> bool {
+        if !c.autostart || c.taskname.is_empty() || c.taskxml.is_empty() {
+            return false;
+        }
+        if !Path::new(&c.taskxml).exists() {
+            return false; // нет шаблона — нечем воссоздавать
+        }
+        if task_registered(&c.taskname) {
+            return false; // задача на месте
+        }
+        match Command::new("schtasks")
+            .args(["/Create", "/TN", &c.taskname, "/XML", &c.taskxml, "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            Ok(o) => o.status.success(),
+            Err(_) => false,
+        }
     }
 
     fn file_name(p: &str) -> Option<String> {

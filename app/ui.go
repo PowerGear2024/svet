@@ -17,7 +17,7 @@ const (
 	alertH    = 146.0
 	settingsH = 640.0
 	noticeH   = 180.0 // уведомление внутри того же окна, что и меню
-	appVer    = "2.20"
+	appVer    = "2.21"
 )
 
 const (

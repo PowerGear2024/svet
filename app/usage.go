@@ -236,10 +236,11 @@ var usageCache struct {
 	g    usageAgg
 }
 
-// usageData — данные экрана; файлы перечитываем не чаще раза в 5 секунд.
+// usageData — данные экрана; файлы перечитываем не чаще раза в секунду
+// (у окна и так секундный таймер — график «по часам» растёт почти в реальном времени).
 func usageData() usageAgg {
 	now := clock()
-	if usageCache.days != usageDays || now.Sub(usageCache.at) > 5*time.Second || now.Before(usageCache.at) {
+	if usageCache.days != usageDays || now.Sub(usageCache.at) >= time.Second || now.Before(usageCache.at) {
 		if usageCache.days == usageDays {
 			usageFlush()
 		}

@@ -66,6 +66,7 @@ var (
 	pRegSetValueEx  = advapi32.NewProc("RegSetValueExW")
 	pRegDeleteValue = advapi32.NewProc("RegDeleteValueW")
 	pRegQueryValue  = advapi32.NewProc("RegQueryValueExW")
+	pRegOpenKeyEx   = advapi32.NewProc("RegOpenKeyExW")
 	pRegCloseKey    = advapi32.NewProc("RegCloseKey")
 )
 
@@ -233,6 +234,7 @@ type BITMAPINFOHEADER struct {
 // ---------- реестр: автозапуск ----------
 
 const HKEY_CURRENT_USER = 0x80000001
+const HKEY_LOCAL_MACHINE = 0x80000002
 const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
 // Диспетчер задач хранит здесь отметку «включено/отключено» для элементов Run.
@@ -259,29 +261,69 @@ func clearStartupDisabled() {
 	call(pRegSetValueEx, h, wptr(runName), 0, 3 /*REG_BINARY*/, uintptr(unsafe.Pointer(&v[0])), uintptr(len(v)))
 }
 
+// setAutostart включает/выключает автозапуск. Основной способ — задача в
+// Планировщике (createLogonTask): её не отключает Диспетчер задач и не снимает
+// Windows после сбоя. Run-ключ оставлен лишь как запасной путь, если задачу
+// создать не удалось; при успехе задачи Run-ключ убираем, чтобы не запускалось дважды.
 func setAutostart(on bool, exe string) bool {
-	h, ok := openRunKey()
-	if !ok {
-		return false
-	}
-	defer call(pRegCloseKey, h)
 	if !on {
-		call(pRegDeleteValue, h, wptr(runName))
+		deleteLogonTask()
+		delRunValue()
 		return true
 	}
-	v, _ := utf16FromString(`"` + exe + `" --autostart`)
-	r := call(pRegSetValueEx, h, wptr(runName), 0, 1 /*REG_SZ*/, uintptr(unsafe.Pointer(&v[0])), uintptr(len(v)*2))
-	clearStartupDisabled() // снять отметку «отключено» в Диспетчере задач
-	return r == 0
+	if createLogonTask(exe) {
+		delRunValue()
+	} else {
+		setRunValue(exe)
+	}
+	return true
 }
 
+// autostartEnabled — включён ли автозапуск (по намерению). Намерение хранит сам
+// факт наличия XML-шаблона задачи (его пишет createLogonTask, удаляет — выключение);
+// задача в реестре и старый Run-ключ учитываются для совместимости и миграции.
 func autostartEnabled() bool {
+	return taskWanted() || taskExists() || runValueExists()
+}
+
+func runValueExists() bool {
 	h, ok := openRunKey()
 	if !ok {
 		return false
 	}
 	defer call(pRegCloseKey, h)
 	return call(pRegQueryValue, h, wptr(runName), 0, 0, 0, 0) == 0
+}
+
+func delRunValue() {
+	if h, ok := openRunKey(); ok {
+		call(pRegDeleteValue, h, wptr(runName))
+		call(pRegCloseKey, h)
+	}
+}
+
+func setRunValue(exe string) bool {
+	h, ok := openRunKey()
+	if !ok {
+		return false
+	}
+	defer call(pRegCloseKey, h)
+	v, _ := utf16FromString(`"` + exe + `" --autostart`)
+	r := call(pRegSetValueEx, h, wptr(runName), 0, 1 /*REG_SZ*/, uintptr(unsafe.Pointer(&v[0])), uintptr(len(v)*2))
+	clearStartupDisabled() // снять отметку «отключено» в Диспетчере задач
+	return r == 0
+}
+
+// taskExists — зарегистрирована ли задача в Планировщике (ветка Tree читается
+// обычным пользователем, процесс не порождаем).
+func taskExists() bool {
+	var h uintptr
+	key := `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\` + taskSchedName
+	if call(pRegOpenKeyEx, HKEY_LOCAL_MACHINE, wptr(key), 0, 0x20019 /*KEY_READ*/, uintptr(unsafe.Pointer(&h))) != 0 {
+		return false
+	}
+	call(pRegCloseKey, h)
+	return true
 }
 
 // ---------- сторож: не отвечает ли окно рабочего процесса ----------
