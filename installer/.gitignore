@@ -1,0 +1,5 @@
+# собранный установщик
+Свет-Setup.exe
+*Setup.exe
+# бинарники payload кладутся из app перед сборкой (build.sh)
+payload/

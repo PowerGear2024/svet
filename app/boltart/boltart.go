@@ -131,6 +131,42 @@ func App(size int) *image.NRGBA {
 	})
 }
 
+// Mon — значок виджета-монитора в стиле «Світло»: тёмная скруглённая плитка
+// с тонкой рамкой и зелёной молнией с мягким свечением. Тот же силуэт, что в окне.
+func Mon(size int) *image.NRGBA {
+	px := 1 / float64(size)
+	grn := hex(0x34D399)
+	bord := hex(0x2A3647)
+	return toImage(size, func(x, y float64) rgba {
+		var c rgba
+		dt := sdRoundRect(x, y, 0.44, 0.15)
+		if a := clamp01(0.5 - dt/px); a > 0 {
+			t := clamp01((y - 0.06) / 0.88)
+			top, bot := hex(0x151D2B), hex(0x0A0F17)
+			c = rgba{top.r*(1-t) + bot.r*t, top.g*(1-t) + bot.g*t, top.b*(1-t) + bot.b*t, a}
+		}
+		// тонкая внутренняя рамка у края плитки
+		bw := 1.6 * px
+		if ring := clamp01(0.5 - (math.Abs(dt+bw)-bw)/px); ring > 0 {
+			c = over(c, rgba{bord.r, bord.g, bord.b, ring * 0.85})
+		}
+		// молния с мягким свечением
+		k := 0.62
+		u := 0.5 + (x-0.5)/k
+		v := 0.5 + (y-0.5)/k
+		d := sdPoly(bolt, u, v) * k
+		if d > 0 && dt < 0 {
+			halo := math.Max(2.4, float64(size)*0.14) * px
+			g := clamp01(1 - d/halo)
+			c = over(c, rgba{grn.r, grn.g, grn.b, 0.45 * g * g})
+		}
+		if a := clamp01(0.5 - d/px); a > 0 {
+			c = over(c, rgba{grn.r, grn.g, grn.b, a})
+		}
+		return c
+	})
+}
+
 // TrayFX — молния с эффектами для анимации: мягкий ореол свечения glow (0..1)
 // и подсветка lift (0..1 — насколько цвет «вспыхивает» к белому).
 func TrayFX(size int, fill uint32, glow, lift float64) *image.NRGBA {
