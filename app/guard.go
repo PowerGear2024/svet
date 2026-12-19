@@ -11,9 +11,28 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
+
+// accelGiveUp — после скольких вылетов ускорения (0xC0000005) на машине безопасный
+// режим закрепляется навсегда (ускорение тут считается сломанным — обычно драйвер GPU).
+const accelGiveUp = 3
+
+// readInt / writeInt — маленький счётчик в файле (для истории вылетов ускорения).
+func readInt(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+	return n
+}
+
+func writeInt(path string, n int) {
+	os.WriteFile(path, []byte(strconv.Itoa(n)), 0644)
+}
 
 var (
 	isChild   = slices.Contains(os.Args[1:], "--child")
@@ -37,6 +56,7 @@ func runGuard() bool {
 	cfgDir = filepath.Join(base, "SvetUzhgorod") // чтобы телеметрия сторожа знала, куда писать
 	logPath := filepath.Join(base, "SvetUzhgorod", "crash.log")
 	safeFlag := filepath.Join(base, "SvetUzhgorod", "safe.flag")
+	accelFlag := filepath.Join(base, "SvetUzhgorod", "accelfails")
 	dumpPath := filepath.Join(base, "SvetUzhgorod", "crash.dmp")
 	call(pSetPriorityClass, ^uintptr(0), 0x4000) // сторожу хватит малого: BELOW_NORMAL
 
@@ -44,6 +64,12 @@ func runGuard() bool {
 	// тихо (без повторного сбоя и пугающего уведомления). Новая версия в файле не
 	// записана, поэтому ускорение пробуется заново — вдруг гонка уже исправлена.
 	if data, err := os.ReadFile(safeFlag); err == nil && strings.TrimSpace(string(data)) == appVer {
+		safeMode = true
+	}
+	// Если ускорение падало на этой машине много раз (в т.ч. в прошлых версиях) —
+	// значит оно тут сломано (обычно драйвер видеокарты). Закрепляем безопасный режим
+	// навсегда, не пробуя ускорение даже после обновления. Сбросить — удалить accelfails.
+	if n := readInt(accelFlag); n >= accelGiveUp {
 		safeMode = true
 	}
 
@@ -129,8 +155,15 @@ func runGuard() bool {
 		}
 		time.Sleep(3 * time.Second)
 		args = []string{exe, "--child", "--restarted"}
-		if uint32(code) == 0xC0000005 || safeMode {
+		if uint32(code) == 0xC0000005 {
+			// считаем вылеты ускорения по всей истории машины; после нескольких —
+			// безопасный режим закрепляется навсегда (см. чтение accelFlag при старте)
+			if !safeMode {
+				writeInt(accelFlag, readInt(accelFlag)+1)
+			}
 			safeMode = true // сбой внутри Windows — дальше в безопасном режиме
+		}
+		if safeMode {
 			args = append(args, "--safe")
 			// запомнить, чтобы следующие загрузки стартовали безопасно без повторного сбоя
 			os.WriteFile(safeFlag, []byte(appVer), 0644)
