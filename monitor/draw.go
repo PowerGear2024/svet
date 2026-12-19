@@ -185,9 +185,7 @@ func drawWidget(c canvas) {
 
 	// шапка
 	iconBolt(c, padX, 9, 15, cGreen, 255)
-	c.text("Світло", padX+20, 8, 80, 16, 11, fBold, cText, DT_LEFT|DT_SINGLELINE)
-	wl := c.measure("Світло", 11, fBold)
-	c.text("Монітор", padX+20+wl+6, 9.5, 80, 14, 8.6, fSemibold, cSub, DT_LEFT|DT_SINGLELINE)
+	c.text("Монітор", padX+20, 8, 100, 16, 11, fBold, cText, DT_LEFT|DT_SINGLELINE)
 	c.text(fupt(st.uptime), cardW-padX-110, 10, 110, 14, 8.8, fSemibold, cSub, DT_RIGHT|DT_SINGLELINE)
 	c.line(padX, headerH-1, cardW-padX, headerH-1, 1, cDiv, 255)
 
