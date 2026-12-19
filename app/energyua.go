@@ -289,8 +289,9 @@ func parseEnergyHTML(html string) (energyPage, error) {
 	return page, nil
 }
 
-// energyFetch подменяется в тестах.
-var energyFetch = fetchEnergyUA
+// energyFetch — запасной источник (подменяется в тестах). По умолчанию сначала
+// достижимый OE_OUTAGE_DATA, затем старый energy-ua.info (см. fetchFallback).
+var energyFetch = fetchFallback
 
 func fetchEnergyUA(city string, now time.Time) (*Sched, error) {
 	host := energyHost(city)

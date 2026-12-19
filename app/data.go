@@ -343,9 +343,10 @@ func combine(cmds map[string][]Interval, lastCmd int, fc map[string][]Interval, 
 }
 
 // fetchSched загружает график выбранного города.
-// Прямой источник облэнерго остаётся основным. energy-ua.info подхватывает
-// день, которого у прямого источника нет, и целиком заменяет его, если тот
-// не ответил. Города без своего API читаются только с energy-ua.info.
+// Прямой источник облэнерго остаётся основным. Запасной (OE_OUTAGE_DATA, а если
+// его нет — energy-ua.info) подхватывает день, которого у прямого источника нет,
+// и целиком заменяет его, если тот не ответил. Города без своего API читаются
+// только с запасного источника.
 func fetchSched(city string, now time.Time) (*Sched, error) {
 	id := cityID(city)
 	var primary *Sched
