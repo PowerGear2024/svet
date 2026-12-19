@@ -74,6 +74,8 @@ type Config struct {
 	NoAutoUpdate bool `json:"no_auto_update"`
 	// UpdNotified — о какой версии уже сообщили (чтобы не повторять).
 	UpdNotified string `json:"upd_notified"`
+	// MonitorOn — показывать отдельный виджет «Монітор системи» (Монітор.exe рядом с программой).
+	MonitorOn bool `json:"monitor_on"`
 }
 
 type hit struct {
@@ -235,6 +237,7 @@ func main() {
 	}
 	usageStart() // статистика использования ПК (svetstat.dll)
 	modulesStart()
+	monitorSync() // виджет «Монітор системи» (Монітор.exe), если включён
 	if firstRun || cfg.Pinned {
 		showPopup()
 	}
@@ -244,6 +247,7 @@ func main() {
 		call(pTranslateMessage, uintptr(unsafe.Pointer(&m)))
 		call(pDispatchMessage, uintptr(unsafe.Pointer(&m)))
 	}
+	monitorStop() // закрыть дочерний виджет вместе с программой
 }
 
 func S(v float64) int { return int(math.Round(v * scale)) }

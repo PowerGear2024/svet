@@ -17,7 +17,7 @@ const (
 	alertH    = 146.0
 	settingsH = 640.0
 	noticeH   = 180.0 // уведомление внутри того же окна, что и меню
-	appVer    = "2.25"
+	appVer    = "2.26"
 )
 
 const (
@@ -478,8 +478,8 @@ func drawDropdown(c canvas, sk skin, q string, W, H float64) {
 
 // ---------- настройки ----------
 
-// settingsContentH — высота всех разделов настроек (3 раздела, 22 строки).
-const settingsContentH = 3*(22+12) + 22*44.0
+// settingsContentH — высота всех разделов настроек (3 раздела, 23 строки).
+const settingsContentH = 3*(22+12) + 23*44.0
 
 // settingsHeight — сколько влезает: не выше settingsH и экрана; остальное прокручивается.
 func settingsHeight() float64 {
@@ -664,6 +664,9 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 	r += rh
 	label(r, tr("Использование ПК"), tr("Программы, игры и сайты"))
 	toggle(r, "sw:usage", usageOn())
+	r += rh
+	label(r, tr("Монитор системы"), tr("Виджет ЦП, памяти, дисков и видеокарт"))
+	toggle(r, "sw:mon", monitorOn())
 	r += rh
 	{ // кнопка: экран статистики ПК
 		label(r, tr("Статистика ПК"), tr("Графики по часам и дням"))
@@ -1039,6 +1042,10 @@ func click(hwnd uintptr, id string) {
 		return
 	case id == "sw:guard":
 		setGuardEnabled(!guardOn())
+	case id == "sw:mon":
+		on := !monitorOn()
+		save(func() { cfg.MonitorOn = on })
+		monitorSync()
 	case id == "gd:known" || strings.HasPrefix(id, "gd:known:"):
 		mac := guardPend
 		if strings.HasPrefix(id, "gd:known:") {
