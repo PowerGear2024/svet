@@ -498,7 +498,7 @@ func TestGenresVersionMatchesApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(b)
-	if !strings.Contains(s, "2, 27") || !strings.Contains(s, `"`+appVer+`"`) {
+	if !strings.Contains(s, "2, 28") || !strings.Contains(s, `"`+appVer+`"`) {
 		t.Fatal("tools/genres/version.go не совпадает с appVer", appVer)
 	}
 }
