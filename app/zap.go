@@ -18,9 +18,24 @@ var (
 	motionOn             = true
 	strikeT0, alertZapT0 time.Time
 	strikeSeed           uint32 = 7
+	strikeVariant        int           // какой из стилей разряда сейчас играет (0..strikeKinds-1)
 )
 
-const strikeDur = 650 * time.Millisecond
+const (
+	strikeDur   = 650 * time.Millisecond
+	strikeKinds = 8 // классический + 7 новых
+)
+
+// au — яркость 0..255 с защитой от переполнения (uint8(260) иначе «оборачивается» в 4).
+func au(v float64) uint8 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 255 {
+		return 255
+	}
+	return uint8(v)
+}
 
 // refreshMotion читает настройку Windows «Эффекты анимации».
 func refreshMotion() {
@@ -47,6 +62,7 @@ func triggerStrike() {
 	}
 	strikeT0 = time.Now()
 	strikeSeed = strikeSeed*1664525 + 1013904223
+	strikeVariant = (strikeVariant + 1) % strikeKinds // каждый разряд — следующий стиль
 	startAnim()
 }
 
@@ -95,24 +111,51 @@ func (c canvas) polyline(pts []pointF, width float64, cl col, a uint8) {
 	call(pGdipDeletePen, pen)
 }
 
+// polylineGlow рисует молнию одним пером за три прохода (широкое свечение → средний
+// слой → яркое ядро), меняя толщину и цвет вместо создания нового пера на каждый слой.
+// Проход со слоя с нулевой прозрачностью пропускается. a1==0 даёт двухслойную молнию.
+func (c canvas) polylineGlow(pts []pointF, w0, w1, w2 float64, glow col, a0, a1, a2 uint8) {
+	if len(pts) < 2 {
+		return
+	}
+	var pen uintptr
+	call(pGdipCreatePen1, glow.argb(a0), f32(px(w0)), 2, uintptr(unsafe.Pointer(&pen)))
+	call(pGdipSetPenStartCap, pen, 2)
+	call(pGdipSetPenEndCap, pen, 2)
+	call(pGdipSetPenLineJoin, pen, 2)
+	pp, n := uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts))
+	if a0 > 0 {
+		call(pGdipDrawLines, c.g, pen, pp, n)
+	}
+	if a1 > 0 {
+		call(pGdipSetPenWidth, pen, f32(px(w1)))
+		call(pGdipSetPenColor, pen, glow.argb(a1))
+		call(pGdipDrawLines, c.g, pen, pp, n)
+	}
+	if a2 > 0 {
+		call(pGdipSetPenWidth, pen, f32(px(w2)))
+		call(pGdipSetPenColor, pen, cWhite.argb(a2))
+		call(pGdipDrawLines, c.g, pen, pp, n)
+	}
+	call(pGdipDeletePen, pen)
+}
+
 // lightning — светящаяся молния с ответвлением; k — яркость 0..1.
 func (c canvas) lightning(x1, y1, x2, y2 float64, seed uint32, glow col, k float64) {
 	if k <= 0 {
 		return
 	}
 	main := zigzag(x1, y1, x2, y2, 9, 6, seed)
-	c.polyline(main, 11, glow, uint8(55*k))
-	c.polyline(main, 5, glow, uint8(170*k))
-	c.polyline(main, 1.8, cWhite, uint8(255*k))
+	c.polylineGlow(main, 11, 5, 1.8, glow, au(55*k), au(170*k), au(255*k))
 	// ответвление от середины
-	m := main[3]
+	m := main[len(main)/2]
 	bx, by := float64(m.X)/scale, float64(m.Y)/scale
 	br := zigzag(bx, by, bx+(rnd(seed, 40)-0.3)*46, by+18+rnd(seed, 41)*22, 5, 3, seed+3)
-	c.polyline(br, 2.4, glow, uint8(110*k))
-	c.polyline(br, 1, cWhite, uint8(200*k))
+	c.polylineGlow(br, 2.4, 2.4, 1, glow, au(110*k), 0, au(200*k))
 }
 
-// drawStrike — разряд от молнии в шапке вниз к статусу и вспышка панели.
+// drawStrike — разряд от молнии в шапке. Каждый вызов triggerStrike выбирает один из
+// восьми стилей (strikeVariant); drawStrike вычисляет прогресс p и зовёт нужный стиль.
 func drawStrike(c canvas, W, H float64, glow col) {
 	if strikeT0.IsZero() {
 		return
@@ -122,12 +165,166 @@ func drawStrike(c canvas, W, H float64, glow col) {
 		return
 	}
 	p := float64(age) / float64(strikeDur)
-	// два коротких импульса яркости, как у настоящего разряда
+	strikeFX[strikeVariant%strikeKinds](c, W, H, glow, p, strikeSeed)
+}
+
+// panelFlash — лёгкая общая вспышка панели.
+func panelFlash(c canvas, W, H float64, a float64) {
+	if a >= 1 {
+		c.roundA(0, 0, W, H, 0, cWhite, au(a))
+	}
+}
+
+// headCore — свечение самой молнии в шапке (ядро разряда) с яркостью k.
+func headCore(c canvas, glow col, k float64) {
+	if k <= 0 {
+		return
+	}
+	c.blob(24, 33, 26, 26, glow, au(200*k))
+	c.blob(24, 33, 10, 10, cWhite, au(230*k))
+}
+
+// strikeFX — таблица стилей разряда. Индекс = strikeVariant.
+var strikeFX = [strikeKinds]func(c canvas, W, H float64, glow col, p float64, seed uint32){
+	fxClassic, fxDoubleFork, fxBranchTree, fxBallLightning,
+	fxChain, fxCoil, fxSheet, fxBurst,
+}
+
+// 0 — классический разряд: один зигзаг с ответвлением, два импульса яркости.
+func fxClassic(c canvas, W, H float64, glow col, p float64, seed uint32) {
 	k := math.Pow(1-p, 1.4) * (0.78 + 0.22*math.Cos(p*math.Pi*8))
-	c.roundA(0, 0, W, H, 0, cWhite, uint8(26*k*k)) // лёгкая вспышка всей панели
-	c.lightning(24, 40, 70+rnd(strikeSeed, 9)*60, 118, strikeSeed, glow, k)
-	c.blob(24, 33, 26, 26, glow, uint8(200*k))
-	c.blob(24, 33, 10, 10, cWhite, uint8(230*k))
+	panelFlash(c, W, H, 26*k*k)
+	c.lightning(24, 40, 70+rnd(seed, 9)*60, 118, seed, glow, k)
+	headCore(c, glow, k)
+}
+
+// 1 — двойная вилка: две молнии расходятся вниз из шапки.
+func fxDoubleFork(c canvas, W, H float64, glow col, p float64, seed uint32) {
+	k := math.Pow(1-p, 1.5) * (0.8 + 0.2*math.Cos(p*math.Pi*10))
+	panelFlash(c, W, H, 30*k*k)
+	c.lightning(24, 40, 44+rnd(seed, 1)*18, 120, seed, glow, k)
+	c.lightning(24, 40, 94+rnd(seed, 2)*34, 110, seed+5, glow, k*0.9)
+	headCore(c, glow, k)
+}
+
+// 2 — ветвистое дерево: главный ствол и несколько ветвей, вырастающих по ходу.
+func fxBranchTree(c canvas, W, H float64, glow col, p float64, seed uint32) {
+	k := math.Pow(1-p, 1.3)
+	panelFlash(c, W, H, 24*k*k)
+	main := zigzag(24, 40, 72+rnd(seed, 9)*40, 124, 10, 7, seed)
+	c.polylineGlow(main, 11, 5, 1.8, glow, au(55*k), au(170*k), au(255*k))
+	gp := ease(math.Min(1, p*2.2)) // ветви «вырастают» в начале
+	for i := 0; i < 3; i++ {
+		j := 2 + i*2
+		if j >= len(main) {
+			break
+		}
+		m := main[j]
+		bx, by := float64(m.X)/scale, float64(m.Y)/scale
+		side := 1.0
+		if i%2 == 0 {
+			side = -1
+		}
+		l := (16 + 16*rnd(seed, i+30)) * gp
+		br := zigzag(bx, by, bx+side*l, by+10+rnd(seed, i+40)*16, 4, 2, seed+uint32(i)+7)
+		c.polylineGlow(br, 2.2, 2.2, 0.9, glow, au(110*k), 0, au(200*k))
+	}
+	headCore(c, glow, k)
+}
+
+// 3 — шаровая молния: светящийся шар скользит вниз, вокруг — потрескивания.
+func fxBallLightning(c canvas, W, H float64, glow col, p float64, seed uint32) {
+	k := math.Sin(math.Pi * math.Min(1, p*1.05))
+	panelFlash(c, W, H, 20*k*k)
+	// бледный след-зигзаг, по которому идёт шар
+	trail := zigzag(24, 40, 80, 120, 6, 5, seed)
+	c.polyline(trail, 3, glow, au(44*k))
+	// позиция шара по прямой сверху вниз
+	t := ease(p)
+	bx, by := 24+(80-24)*t, 40+(120-40)*t
+	c.blob(bx, by, 9+5*k, 9+5*k, glow, au(220*k))
+	c.blob(bx, by, 3.5, 3.5, cWhite, au(240*k))
+	// короткие дуги вокруг шара
+	sd := seed ^ uint32(p*40)*2654435761
+	for i := 0; i < 3; i++ {
+		ang := rnd(sd, i) * 2 * math.Pi
+		l := 8 + 7*rnd(sd, i+5)
+		arc := zigzag(bx, by, bx+l*math.Cos(ang), by+l*math.Sin(ang), 2.2, 2, sd+uint32(i))
+		c.polylineGlow(arc, 1.8, 1.8, 0.7, mix(glow, cWhite, 0.4), au(150*k), 0, au(210*k))
+	}
+	headCore(c, glow, k*0.7)
+}
+
+// 4 — цепная молния: разряд перескакивает по узлам, они вспыхивают по очереди.
+func fxChain(c canvas, W, H float64, glow col, p float64, seed uint32) {
+	k := math.Pow(1-p, 1.2)
+	panelFlash(c, W, H, 24*k*k)
+	nodes := [][2]float64{{24, 40}, {46, 66}, {38, 92}, {64, 114}}
+	adv := ease(math.Min(1, p*1.4))
+	for i := 0; i < len(nodes)-1; i++ {
+		if adv < float64(i)/float64(len(nodes)-1) {
+			break // этот участок ещё не «добежал»
+		}
+		a, b := nodes[i], nodes[i+1]
+		seg := zigzag(a[0], a[1], b[0], b[1], 5, 3, seed+uint32(i)*13)
+		c.polylineGlow(seg, 6, 2, 0.9, glow, au(90*k), au(180*k), au(240*k))
+		c.circleA(b[0], b[1], 2.4, glow, au(170*k))
+		c.circleA(b[0], b[1], 1.1, cWhite, au(230*k))
+	}
+	headCore(c, glow, k)
+}
+
+// 5 — спираль (катушка Тесла): закрученный разряд вокруг молнии плюс ствол вниз.
+func fxCoil(c canvas, W, H float64, glow col, p float64, seed uint32) {
+	k := math.Pow(1-p, 1.3) * (0.8 + 0.2*math.Cos(p*math.Pi*12))
+	panelFlash(c, W, H, 22*k*k)
+	c.lightning(24, 40, 52, 118, seed, glow, k*0.8)
+	// спираль из точек вокруг (24,33), раскручивается с p
+	rot := p * math.Pi * 3
+	const steps = 26
+	pts := make([]pointF, 0, steps+1)
+	for i := 0; i <= steps; i++ {
+		a := float64(i) / steps * (2.4 * 2 * math.Pi)
+		r := 5 + a*1.7
+		x := 24 + r*math.Cos(a+rot)
+		y := 33 + r*math.Sin(a+rot)*0.8
+		pts = append(pts, pointF{float32(px(x)), float32(px(y))})
+	}
+	c.polylineGlow(pts, 2.4, 2.4, 1, glow, au(150*k), 0, au(210*k))
+	headCore(c, glow, k)
+}
+
+// 6 — зарница (грозовая вспышка): яркая вспышка всей панели и тонкие молнии по ширине.
+func fxSheet(c canvas, W, H float64, glow col, p float64, seed uint32) {
+	k := math.Pow(1-p, 2.2)
+	flick := 0.6 + 0.4*math.Cos(p*math.Pi*14)
+	panelFlash(c, W, H, 72*k*flick)
+	n := 4
+	for i := 0; i < n; i++ {
+		x := 30 + float64(i)/float64(n-1)*(W-60) + (rnd(seed, i)-0.5)*18
+		b := zigzag(x, 8, x+(rnd(seed, i+9)-0.5)*22, 54+rnd(seed, i+18)*44, 5, 4, seed+uint32(i)*17)
+		c.polylineGlow(b, 2, 2, 0.8, glow, au(70*k), 0, au(120*k))
+	}
+	c.lightning(24, 40, 74, 118, seed, glow, k)
+	headCore(c, glow, k)
+}
+
+// 7 — электро-всплеск: лучи-искры во все стороны из шапки и короткий ствол вниз.
+func fxBurst(c canvas, W, H float64, glow col, p float64, seed uint32) {
+	k := math.Pow(1-p, 1.5)
+	panelFlash(c, W, H, 26*k*k)
+	e := ease(p)
+	for i := 0; i < 8; i++ {
+		ang := float64(i)/8*2*math.Pi + rnd(seed, i)*0.6
+		r1 := 10 + (14+20*e)*(0.6+0.6*rnd(seed, i+8))
+		x0, y0 := 24+6*math.Cos(ang), 33+6*math.Sin(ang)
+		x1, y1 := 24+r1*math.Cos(ang), 33+r1*math.Sin(ang)*0.95
+		ray := zigzag(x0, y0, x1, y1, 2, 2, seed+uint32(i)+3)
+		c.polylineGlow(ray, 2, 2, 0.8, mix(glow, cWhite, 0.4), au(200*k*(1-0.5*e)), 0, au(230*k*(1-e)))
+		c.circleA(x1, y1, 1.2, cWhite, au(200*k*(1-e)))
+	}
+	c.lightning(24, 40, 70, 116, seed, glow, k*0.8)
+	headCore(c, glow, k)
 }
 
 // boltSparks — искры вокруг молнии в шапке: короткий «щелчок» каждые few секунд.

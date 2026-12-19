@@ -125,9 +125,13 @@ func runSnapshot(dir string, args []string) {
 			trf("%s, очередь %s: без света %s – %s по графику. Зарядите устройства.", tr("Дом"), cfg.Queue, "16:00", "18:00")
 		renderPNG(S(alertW), S(alertH), drawAlert, 22, true, filepath.Join(dir, th+"_5_alert.png"))
 
-		// кадры эффектов: разряд по окошку и появление предупреждения
+		// кадры эффектов: все восемь стилей разряда и появление предупреждения
 		strikeT0 = snapFx.Add(-110 * time.Millisecond)
-		shot("6_strike.png")
+		for v := 0; v < strikeKinds; v++ {
+			strikeVariant = v
+			shot(fmt.Sprintf("6_strike%d.png", v))
+		}
+		strikeVariant = 0
 		strikeT0 = time.Time{}
 		alertZapT0 = snapFx.Add(-120 * time.Millisecond)
 		renderPNG(S(alertW), S(alertH), drawAlert, 22, true, filepath.Join(dir, th+"_7_alert_zap.png"))
