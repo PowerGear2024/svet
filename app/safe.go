@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"syscall"
 	"time"
 	"unsafe"
 )
@@ -69,11 +70,43 @@ var (
 	pGetModuleHandleExW          = kernel32.NewProc("GetModuleHandleExW")
 	pGetModuleFileNameW          = kernel32.NewProc("GetModuleFileNameW")
 	pGetCurrentThreadId          = kernel32.NewProc("GetCurrentThreadId")
+	pCreateFileW                 = kernel32.NewProc("CreateFileW")
+	dbghelp                      = newLazyDLL("dbghelp.dll")
+	pMiniDumpWriteDump           = dbghelp.NewProc("MiniDumpWriteDump")
+	dumpPathW                    []uint16 // путь к crash.dmp в UTF-16 (заготовлен заранее)
 
 	lastMsg   uintptr // последнее сообщение окна (что делала программа)
 	lastClick string  // последнее нажатие
+	lastView  string  // что было на экране (вкладка/раздел)
 	uiThread  uintptr
 )
+
+// miniDumpExcInfo — MINIDUMP_EXCEPTION_INFORMATION (выравнивание как в WinAPI на amd64).
+type miniDumpExcInfo struct {
+	threadID   uint32
+	_          uint32
+	pointers   uintptr
+	clientPtrs int32
+	_          int32
+}
+
+// writeMiniDump — минидамп на момент сбоя. Почти без кода Go (одни системные вызовы),
+// чтобы надёжно отработать на упавшем чужом потоке. По дампу виден сбойный модуль.
+func writeMiniDump(ep *exceptionPointers) {
+	if dumpPathW == nil || ep == nil {
+		return
+	}
+	h := call(pCreateFileW, uintptr(unsafe.Pointer(&dumpPathW[0])),
+		0x40000000 /*GENERIC_WRITE*/, 0, 0, 2 /*CREATE_ALWAYS*/, 0x80 /*NORMAL*/, 0)
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	mei := miniDumpExcInfo{threadID: uint32(call(pGetCurrentThreadId)), pointers: uintptr(unsafe.Pointer(ep))}
+	// 0x1061 = Normal | WithThreadInfo | WithUnloadedModules | WithProcessThreadData
+	call(pMiniDumpWriteDump, ^uintptr(0) /*GetCurrentProcess*/, call(pGetCurrentProcessId), h,
+		0x1061, uintptr(unsafe.Pointer(&mei)), 0, 0)
+	call(pCloseHandle, h)
+}
 
 type exceptionRecord struct {
 	Code    uint32
@@ -102,20 +135,26 @@ func moduleOf(addr uintptr) string {
 
 func installExceptionLog() {
 	uiThread = call(pGetCurrentThreadId)
+	if p, err := syscall.UTF16FromString(filepath.Join(cfgDir, "crash.dmp")); err == nil {
+		dumpPathW = p // путь к дампу готовим заранее — в момент сбоя ничего не выделяем
+	}
 	// Только фильтр НЕобработанных исключений (последний шанс, когда процесс уже
 	// всё равно падает). Не ставим перехватчик на все исключения (vectored):
 	// он срабатывал бы и на штатные «первой руки» исключения — в т.ч. при
 	// горячей замене DLL — и выполнение кода Go в контексте исключения
 	// намертво вешало поток окон (зависание вместо падения).
 	call(pSetUnhandledExceptionFilter, newCallback(func(ep *exceptionPointers) uintptr {
+		// Минидамп — ПЕРВЫМ делом: это почти чистые системные вызовы, им проще
+		// отработать на упавшем потоке, чем форматированию строк ниже.
+		writeMiniDump(ep)
 		if crashFile != nil && ep != nil && ep.Record != nil {
 			r := ep.Record
 			th := "другой поток"
 			if call(pGetCurrentThreadId) == uiThread {
 				th = "поток окон"
 			}
-			fmt.Fprintf(crashFile, "%s %s СБОЙ WINDOWS 0x%08X в %s (%s); доступ %d к 0x%X; последнее сообщение 0x%X, нажатие %q\n",
-				time.Now().Format(time.RFC3339), appVer, r.Code, moduleOf(r.Address), th, r.Info[0], r.Info[1], lastMsg, lastClick)
+			fmt.Fprintf(crashFile, "%s %s СБОЙ WINDOWS 0x%08X в %s (%s); доступ %d к 0x%X; сообщение 0x%X, нажатие %q, экран %q\n",
+				time.Now().Format(time.RFC3339), appVer, r.Code, moduleOf(r.Address), th, r.Info[0], r.Info[1], lastMsg, lastClick, lastView)
 			crashFile.Sync()
 		}
 		return 0 // EXCEPTION_CONTINUE_SEARCH: дальше — сторож перезапустит

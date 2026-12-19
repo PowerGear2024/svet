@@ -161,6 +161,7 @@ func main() {
 	if d := call(pGetDpiForSystem); d > 0 {
 		scale = float64(d) / 96
 	}
+	telemetryStart() // контекст запуска для анализа вылетов
 
 	exePath, _ = os.Executable()
 	startOldExeCleanup()

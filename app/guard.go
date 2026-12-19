@@ -34,8 +34,10 @@ func runGuard() bool {
 		return false
 	}
 	base, _ := os.UserConfigDir()
+	cfgDir = filepath.Join(base, "SvetUzhgorod") // чтобы телеметрия сторожа знала, куда писать
 	logPath := filepath.Join(base, "SvetUzhgorod", "crash.log")
 	safeFlag := filepath.Join(base, "SvetUzhgorod", "safe.flag")
+	dumpPath := filepath.Join(base, "SvetUzhgorod", "crash.dmp")
 	call(pSetPriorityClass, ^uintptr(0), 0x4000) // сторожу хватит малого: BELOW_NORMAL
 
 	// Если эта версия уже падала в режиме ускорения — сразу стартуем безопасно и
@@ -54,6 +56,7 @@ func runGuard() bool {
 	}
 	var crashes []time.Time
 	for {
+		childStarted := time.Now()
 		p, err := os.StartProcess(exe, args, &os.ProcAttr{Files: []*os.File{nil, nil, nil}})
 		if err != nil {
 			return false // не вышло — работаем как раньше, одним процессом
@@ -106,6 +109,13 @@ func runGuard() bool {
 			fmt.Fprintf(f, "%s сторож: рабочий процесс завершился с кодом 0x%X — перезапуск\n", now.Format(time.RFC3339), uint32(code))
 			f.Close()
 		}
+		// телеметрия сбоя: код, сколько прожил, был ли режим безопасным, есть ли дамп
+		dump := false
+		if st, e := os.Stat(dumpPath); e == nil && st.Size() > 0 {
+			dump = true
+		}
+		telemetryEvent("crash", fmt.Sprintf(`,"code":"0x%X","alive_s":%d,"safe":%t,"dump":%t`,
+			uint32(code), int(now.Sub(childStarted).Seconds()), safeMode, dump))
 		// Только что поставленная новая версия не удержалась даже после перезапусков
 		// (включая безопасный режим) — возвращаем прежнюю и запускаем её.
 		// Важно: не на первом же старте, иначе исправное обновление откатится, не успев
