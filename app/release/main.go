@@ -39,6 +39,11 @@ type Payload struct {
 	DLLSHA    string            `json:"dll_sha256,omitempty"`
 	DLLSize   int64             `json:"dll_size,omitempty"`
 	Modules   map[string]Module `json:"modules,omitempty"`
+	// Виджет-монитор (Монітор.exe). Ассет релиза называется ASCII-именем Monitor.exe
+	// (без кириллицы в URL); программа кладёт его рядом с собой как Монітор.exe.
+	MonURL  string `json:"mon_url,omitempty"`
+	MonSHA  string `json:"mon_sha256,omitempty"`
+	MonSize int64  `json:"mon_size,omitempty"`
 }
 
 // Module — одна DLL в манифесте. Старые клиенты смотрят только dll_* (это svetstat).
@@ -91,6 +96,7 @@ func main() {
 		ru, uk, en := fs.String("ru", "", "что нового (рус)"), fs.String("uk", "", "що нового (укр)"), fs.String("en", "", "what's new")
 		tag := fs.String("tag", "", "тег релиза (по умолчанию v<версия>); для отдельного обновления DLL")
 		dllPath := fs.String("dll", "", "путь к svetstat.dll (пусто — найти рядом)")
+		monPath := fs.String("monitor", "", "путь к Монітор.exe (пусто — найти рядом; не найден — пропустить)")
 		alertPath := fs.String("alert", "", "путь к svetalert.dll")
 		guardPath := fs.String("guard", "", "путь к svetguard.dll")
 		protectPath := fs.String("protect", "", "путь к svetprotect.dll")
@@ -167,6 +173,20 @@ func main() {
 			}
 			names = append(names, w.file)
 		}
+		// Виджет-монитор: если Монітор.exe лежит рядом (или указан -monitor), включаем
+		// его в манифест и кладём в dist под ASCII-именем Monitor.exe.
+		var monBody []byte
+		if mp := locateDLL("Монітор.exe", *monPath, exe); mp != "" {
+			mb, err := os.ReadFile(mp)
+			if err != nil {
+				die("Монітор.exe: %v", err)
+			}
+			msum := sha256.Sum256(mb)
+			p.MonURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/Monitor.exe", *repo, t)
+			p.MonSHA = hex.EncodeToString(msum[:])
+			p.MonSize = int64(len(mb))
+			monBody = mb
+		}
 		pj, _ := json.Marshal(p)
 		sig := ed25519.Sign(ed25519.PrivateKey(priv), pj)
 		lj, _ := json.MarshalIndent(map[string]string{
@@ -186,11 +206,23 @@ func main() {
 				die("dist/%s записался не так", name)
 			}
 		}
+		if monBody != nil {
+			if err := os.WriteFile(filepath.Join("dist", "Monitor.exe"), monBody, 0644); err != nil {
+				die("%v", err)
+			}
+			if !bytes.Equal(monBody, mustRead(filepath.Join("dist", "Monitor.exe"))) {
+				die("dist/Monitor.exe записался не так")
+			}
+		}
 		os.WriteFile(filepath.Join("dist", "latest.json"), lj, 0644)
 		if !bytes.Equal(body, mustRead(filepath.Join("dist", "Svet.exe"))) {
 			die("dist записался не так")
 		}
-		fmt.Printf("готово: версия %s, тег %s, exe %d Б sha %s, модули %s\n", ver, t, len(body), p.SHA256[:16], strings.Join(names, ", "))
+		mon := "нет"
+		if monBody != nil {
+			mon = fmt.Sprintf("%d Б sha %s", len(monBody), p.MonSHA[:16])
+		}
+		fmt.Printf("готово: версия %s, тег %s, exe %d Б sha %s, модули %s, монитор %s\n", ver, t, len(body), p.SHA256[:16], strings.Join(names, ", "), mon)
 		fmt.Printf("выложить: gh release create %s dist\\Svet.exe dist\\svetstat.dll dist\\svetalert.dll dist\\svetguard.dll dist\\svetprotect.dll dist\\latest.json --repo %s --title \"Свет %s\" --notes %q\n", t, *repo, ver, *ru)
 	default:
 		die("команды: keygen | sign")

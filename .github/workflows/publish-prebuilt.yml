@@ -1,5 +1,5 @@
 # Публикация уже собранного и подписанного релиза.
-# Файлы app/dist/{Svet.exe, svetstat.dll, svetalert.dll, svetguard.dll, latest.json} собираются и подписываются
+# Файлы app/dist/{Svet.exe, svetstat.dll, svetalert.dll, svetguard.dll, latest.json, Monitor.exe} собираются и подписываются
 # локально (секретный ключ остаётся у вас и в CI не попадает), коммитятся в репозиторий,
 # затем этот workflow прикрепляет их к релизу с номером версии из кода и помечает его «Latest».
 # Запуск вручную: вкладка Actions → «publish-prebuilt» → Run workflow.
@@ -36,5 +36,9 @@ jobs:
             test -f "$f" || { echo "нет $f"; exit 1; }
           done
           gh release upload "$tag" app/dist/Svet.exe app/dist/svetstat.dll app/dist/svetalert.dll app/dist/svetguard.dll app/dist/svetprotect.dll app/dist/latest.json --repo "$GITHUB_REPOSITORY" --clobber
+          # Виджет-монитор прикрепляем, только если он есть в dist (не в каждом релизе).
+          if [ -f app/dist/Monitor.exe ]; then
+            gh release upload "$tag" app/dist/Monitor.exe --repo "$GITHUB_REPOSITORY" --clobber
+          fi
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --latest --prerelease=false
           echo "готово"

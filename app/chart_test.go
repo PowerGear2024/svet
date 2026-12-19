@@ -62,7 +62,7 @@ func TestChartHeightStable(t *testing.T) {
 }
 
 func TestAppVersion(t *testing.T) {
-	if appVer != "2.26" {
+	if appVer != "2.27" {
 		t.Fatal(appVer)
 	}
 }

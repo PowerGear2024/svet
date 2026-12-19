@@ -45,7 +45,7 @@ func TestDLLNeedsUpdate(t *testing.T) {
 }
 
 func TestVersionsAre213(t *testing.T) {
-	if appVer != "2.26" {
+	if appVer != "2.27" {
 		t.Fatal("app", appVer)
 	}
 }

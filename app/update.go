@@ -59,6 +59,10 @@ type updPayload struct {
 	DLLSize int64  `json:"dll_size,omitempty"`
 	// Модули качаются по отдельности. Старые клиенты поле не знают и пропускают.
 	Modules map[string]updModule `json:"modules,omitempty"`
+	// Виджет-монитор (Монітор.exe). Ассет релиза — ASCII Monitor.exe; кладём рядом с exe.
+	MonURL  string `json:"mon_url,omitempty"`
+	MonSHA  string `json:"mon_sha256,omitempty"`
+	MonSize int64  `json:"mon_size,omitempty"`
 }
 
 // updPending — запись о только что поставленной версии (для отката и «Обновлено до»).
@@ -215,6 +219,7 @@ func updCheck() {
 		manPay, manAt = p, time.Now()
 		manMu.Unlock()
 		updStageExtras(p)
+		updEnsureMonitor(p)
 		if err := updCheckDLL(p); err != nil && !verNewer(p.Version, appVer) {
 			updSet("error", err.Error()) // exe тот же, а библиотеку скачать не вышло
 			return
@@ -265,6 +270,62 @@ func updCheck() {
 		updState, updFile, updPay = "ready", dst, p
 		updMu.Unlock()
 	}()
+}
+
+// monURLAllowed — ссылка на виджет должна быть ассетом Monitor.exe нашего релиза.
+func monURLAllowed(url string) bool {
+	prefix := "https://github.com/" + updRepo + "/releases/download/"
+	return strings.HasPrefix(url, prefix) && strings.HasSuffix(url, "/Monitor.exe")
+}
+
+// updEnsureMonitor держит Монітор.exe рядом с программой актуальным. Если манифест
+// его объявляет, а локальной копии нет или её SHA-256 не совпадает с подписанным —
+// скачивает ассет Monitor.exe, проверяет по хешу и кладёт рядом как Монітор.exe.
+// Работает и когда версия программы не менялась — поэтому на свежей установке виджет
+// появляется сам, без ручного копирования. exe при этом не трогаем.
+func updEnsureMonitor(p updPayload) {
+	if len(p.MonSHA) != 64 || p.MonSize <= 0 || p.MonSize > updMaxExe {
+		return
+	}
+	local := monitorExe()
+	if strings.EqualFold(fileSHA(local), p.MonSHA) {
+		return // уже актуальная копия рядом
+	}
+	url := p.MonURL
+	if d := os.Getenv("SVET_UPDATE_DIR"); d != "" {
+		url = filepath.Join(d, "Monitor.exe")
+	} else if !monURLAllowed(url) {
+		return
+	}
+	body, err := updFetch(url)
+	if err != nil {
+		logLine("не удалось скачать Monitor.exe: " + err.Error())
+		return
+	}
+	sum := sha256.Sum256(body)
+	if int64(len(body)) != p.MonSize || !strings.EqualFold(hex.EncodeToString(sum[:]), p.MonSHA) {
+		logLine("Monitor.exe не совпал с подписью")
+		return
+	}
+	// Работающий exe заменить нельзя — если виджет запущен, остановим на время замены.
+	running := monitorRunning()
+	if running {
+		monitorStop()
+		time.Sleep(400 * time.Millisecond)
+	}
+	tmp := local + ".part"
+	if werr := os.WriteFile(tmp, body, 0755); werr != nil || os.Rename(tmp, local) != nil {
+		os.Remove(tmp)
+		logLine("не удалось сохранить Монітор.exe")
+		if running && monitorOn() {
+			monitorStart()
+		}
+		return
+	}
+	logLine("виджет-монитор обновлён (" + strings.ToLower(p.MonSHA)[:8] + ")")
+	if monitorOn() {
+		monitorStart()
+	}
 }
 
 // curDLLHash — SHA-256 установленной библиотеки статистики (hex), или "".
