@@ -1,0 +1,76 @@
+package main
+
+// Настройки лёгкого виджета: город, очередь, вариант виджета (1..5),
+// вариант шкалы (1..5), автозагрузка и позиция окна. JSON рядом с настройками
+// Свет (%APPDATA%\SvetUzhgorod\widget.json) — отдельный файл, Свет не трогаем.
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+)
+
+type wconfig struct {
+	City      string `json:"city"`
+	Queue     string `json:"queue"`
+	Layout    int    `json:"layout"` // 1..5 — вид виджета
+	Scale     int    `json:"scale"`  // 1..5 — дизайн шкалы
+	Theme     int    `json:"theme"`     // 1..5 — цвет
+	Opacity   int    `json:"opacity"`   // 40..100 — непрозрачность, %
+	NotifyMin int    `json:"notify"`    // 0=выкл; за сколько минут предупреждать об отключении
+	Autostart bool   `json:"autostart"`
+	X         int    `json:"x"` // <0 — позиция по умолчанию
+	Y         int    `json:"y"`
+}
+
+var cfg = wconfig{City: "uzh", Queue: "5.2", Layout: 1, Scale: 1, Theme: 1, Opacity: 100, NotifyMin: 15, X: -1, Y: -1}
+
+func cfgPath() string {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		base = os.Getenv("APPDATA")
+	}
+	return filepath.Join(base, "SvetUzhgorod", "widget.json")
+}
+
+func loadConfig() {
+	data, err := os.ReadFile(cfgPath())
+	if err != nil {
+		return
+	}
+	var c wconfig
+	if json.Unmarshal(data, &c) != nil {
+		return
+	}
+	if c.City != "" {
+		cfg.City = c.City
+	}
+	if c.Queue != "" {
+		cfg.Queue = c.Queue
+	}
+	if c.Layout >= 1 && c.Layout <= 5 {
+		cfg.Layout = c.Layout
+	}
+	if c.Scale >= 1 && c.Scale <= 5 {
+		cfg.Scale = c.Scale
+	}
+	if c.Theme >= 1 && c.Theme <= len(palettes) {
+		cfg.Theme = c.Theme
+	}
+	if c.Opacity >= 40 && c.Opacity <= 100 {
+		cfg.Opacity = c.Opacity
+	}
+	if c.NotifyMin >= 0 && c.NotifyMin <= 180 {
+		cfg.NotifyMin = c.NotifyMin
+	}
+	cfg.Autostart = c.Autostart
+	cfg.X, cfg.Y = c.X, c.Y
+}
+
+func saveConfig() {
+	p := cfgPath()
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if data, err := json.MarshalIndent(cfg, "", "  "); err == nil {
+		os.WriteFile(p, data, 0o644)
+	}
+}

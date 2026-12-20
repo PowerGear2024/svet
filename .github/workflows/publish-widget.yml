@@ -1,0 +1,32 @@
+# Публикация лёгкого виджета «Світло» — НЕЗАВИСИМО от основной программы.
+# Файлы app/dist-widget/{Widget.exe, widget.json} собираются и подписываются
+# локально (секретный ключ остаётся у вас), коммитятся в репозиторий, затем этот
+# workflow прикрепляет их к релизу с фиксированным тегом «widget».
+# Релиз НЕ помечается «Latest», чтобы не мешать обновлениям Свет.
+# Запуск вручную: вкладка Actions → «publish-widget» → Run workflow.
+name: publish-widget
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Attach widget assets to the "widget" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          tag="widget"
+          for f in app/dist-widget/Widget.exe app/dist-widget/widget.json; do
+            test -f "$f" || { echo "нет $f"; exit 1; }
+          done
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "Світло · Віджет" --notes "Лёгкий виджет «Світло» — автообновляемый выпуск" --latest=false
+          fi
+          gh release upload "$tag" app/dist-widget/Widget.exe app/dist-widget/widget.json --repo "$GITHUB_REPOSITORY" --clobber
+          echo "готово"

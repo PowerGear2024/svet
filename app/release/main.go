@@ -224,8 +224,65 @@ func main() {
 		}
 		fmt.Printf("готово: версия %s, тег %s, exe %d Б sha %s, модули %s, монитор %s\n", ver, t, len(body), p.SHA256[:16], strings.Join(names, ", "), mon)
 		fmt.Printf("выложить: gh release create %s dist\\Svet.exe dist\\svetstat.dll dist\\svetalert.dll dist\\svetguard.dll dist\\svetprotect.dll dist\\latest.json --repo %s --title \"Свет %s\" --notes %q\n", t, *repo, ver, *ru)
+	case "widget":
+		// Независимый выпуск лёгкого виджета «Світло». Подписывает widget.json и
+		// кладёт его рядом с Widget.exe в dist-widget. Тег фиксированный («widget»),
+		// чтобы URL манифеста не зависел от релизов Свет: обновления развязаны.
+		fs := flag.NewFlagSet("widget", flag.ExitOnError)
+		repo := fs.String("repo", "PowerGear2024/svet", "владелец/репозиторий на GitHub")
+		tag := fs.String("tag", "widget", "фиксированный тег релиза виджета")
+		ru, uk, en := fs.String("ru", "", "что нового (рус)"), fs.String("uk", "", "що нового (укр)"), fs.String("en", "", "what's new")
+		fs.Parse(os.Args[2:])
+		if fs.NArg() != 1 {
+			die("нужно: widget -repo владелец/репозиторий [флаги] Widget.exe")
+		}
+		priv, err := os.ReadFile(keyPath())
+		if err != nil || len(priv) != ed25519.PrivateKeySize {
+			die("нет ключа подписи (%s) — сначала keygen", keyPath())
+		}
+		exe := fs.Arg(0)
+		if abs, e := filepath.Abs(exe); e == nil {
+			exe = abs
+		}
+		out, err := exec.Command(exe, "--version").Output()
+		ver := strings.TrimSpace(string(out))
+		if err != nil || ver == "" {
+			die("Widget.exe не сказал версию (--version): %v", err)
+		}
+		body, err := os.ReadFile(exe)
+		if err != nil {
+			die("%v", err)
+		}
+		sum := sha256.Sum256(body)
+		wp := struct {
+			Version string            `json:"version"`
+			URL     string            `json:"url"`
+			Size    int64             `json:"size"`
+			SHA256  string            `json:"sha256"`
+			Notes   map[string]string `json:"notes"`
+		}{
+			Version: ver, Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:]),
+			URL:   fmt.Sprintf("https://github.com/%s/releases/download/%s/Widget.exe", *repo, *tag),
+			Notes: map[string]string{"ru": *ru, "uk": *uk, "en": *en},
+		}
+		pj, _ := json.Marshal(wp)
+		sig := ed25519.Sign(ed25519.PrivateKey(priv), pj)
+		lj, _ := json.MarshalIndent(map[string]string{
+			"payload": base64.StdEncoding.EncodeToString(pj),
+			"sig":     base64.StdEncoding.EncodeToString(sig),
+		}, "", "  ")
+		os.MkdirAll("dist-widget", 0755)
+		if err := os.WriteFile(filepath.Join("dist-widget", "Widget.exe"), body, 0644); err != nil {
+			die("%v", err)
+		}
+		if !bytes.Equal(body, mustRead(filepath.Join("dist-widget", "Widget.exe"))) {
+			die("dist-widget/Widget.exe записался не так")
+		}
+		os.WriteFile(filepath.Join("dist-widget", "widget.json"), lj, 0644)
+		fmt.Printf("готово: виджет %s, тег %s, exe %d Б sha %s\n", ver, *tag, len(body), wp.SHA256[:16])
+		fmt.Printf("выложить: gh release create %s dist-widget\\Widget.exe dist-widget\\widget.json --repo %s --title \"Світло · Віджет %s\" --notes %q\n", *tag, *repo, ver, *ru)
 	default:
-		die("команды: keygen | sign")
+		die("команды: keygen | sign | widget")
 	}
 }
 
