@@ -629,7 +629,7 @@ func drawSettings(c canvas, sk skin, W, H float64) {
 	}
 	r += rh
 	c.marquee(tr("Отображение графика"), x0+14, r, cw-168, rh, 12, fRegular, sk.text, DT_SINGLELINE|DT_VCENTER)
-	segmented(r, 148, []string{tr("Шкала"), tr("Коло")}, []string{"ch:bar", "ch:ring"}, "ch:"+chartMode())
+	segmented(r, 148, []string{tr("Шкала"), tr("Круг")}, []string{"ch:bar", "ch:ring"}, "ch:"+chartMode())
 
 	r = section(tr("Уведомления"), 8)
 	label(r, tr("Предупреждать об отключении"), tr("Окно со звуком заранее"))

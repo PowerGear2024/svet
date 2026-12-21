@@ -108,7 +108,7 @@ func chartBodyH(d mainData) float64 {
 
 // drawChartToggle — «Шкала | Коло» в области графика, со значками Lucide.
 func drawChartToggle(c canvas, sk skin, x, y, w float64) {
-	labels := []string{tr("Шкала"), tr("Коло")}
+	labels := []string{tr("Шкала"), tr("Круг")}
 	ids := []string{"ch:bar", "ch:ring"}
 	icons := []iconID{icChartBar, icChartRing}
 	cur := "ch:" + chartMode()

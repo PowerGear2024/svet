@@ -185,7 +185,19 @@ func fetch() {
 			mu.Unlock()
 			call(pPostMessage, mainHwnd, WM_DATA, flags, 0)
 		}()
-		for _, city := range cities {
+		// список дополняем на ходу: адрес могли добавить или сменить, пока грузили
+		done := map[string]bool{}
+		for {
+			city := firstNew(cities, done)
+			if city == "" {
+				mu.Lock()
+				cities = placeCities()
+				mu.Unlock()
+				if city = firstNew(cities, done); city == "" {
+					break
+				}
+			}
+			done[city] = true
 			s, err := fetchSched(city, time.Now())
 			func() {
 				mu.Lock()
@@ -215,6 +227,16 @@ func fetch() {
 		saveCaches()
 		recordHistory(time.Now())
 	}()
+}
+
+// firstNew — первый ещё не загруженный город.
+func firstNew(cities []string, done map[string]bool) string {
+	for _, c := range cities {
+		if !done[c] {
+			return c
+		}
+	}
+	return ""
 }
 
 // mergeSched кладёт свежий график города, сохраняя то, что сеть не отдала,

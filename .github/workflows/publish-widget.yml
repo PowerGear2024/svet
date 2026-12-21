@@ -25,6 +25,10 @@ jobs:
           for f in app/dist-widget/Widget.exe app/dist-widget/widget.json; do
             test -f "$f" || { echo "нет $f"; exit 1; }
           done
+          # exe обязан совпадать с подписанным манифестом, иначе обновление не примет никто
+          want=$(jq -r .payload app/dist-widget/widget.json | base64 -d | jq -r .sha256)
+          got=$(sha256sum app/dist-widget/Widget.exe | cut -d' ' -f1)
+          [ -n "$want" ] && [ "$want" = "$got" ] || { echo "SHA-256 не совпал: $want / $got"; exit 1; }
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "Світло · Віджет" --notes "Лёгкий виджет «Світло» — автообновляемый выпуск" --latest=false
           fi
