@@ -57,13 +57,50 @@ func runSnapshot(dir string) {
 	}
 	_ = os.MkdirAll(dir, 0o755)
 	names := []string{"", "ring", "glow", "strip", "big", "scale"}
-	for layout := 1; layout <= 5; layout++ {
-		cfg.Layout = layout
-		cardRadius = layoutRadius(layout)
-		w, h := layoutSize(layout)
-		name := fmt.Sprintf("layout%d_%s.png", layout, names[layout])
-		if err := renderPNG(S(w), S(h), filepath.Join(dir, name)); err != nil {
+	shot := func(file string) {
+		cardRadius = layoutRadius(cfg.Layout)
+		w, h := layoutSize(cfg.Layout)
+		if err := renderPNG(S(w), S(h), filepath.Join(dir, file)); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
 	}
+	// 1) все 5 видов (тема 1)
+	cfg.Theme = 1
+	for layout := 1; layout <= 5; layout++ {
+		cfg.Layout = layout
+		shot(fmt.Sprintf("layout%d_%s.png", layout, names[layout]))
+	}
+	// 2) все 5 цветов на одном виде (Свечение) + вид «Большой» на синей теме
+	cfg.Layout = 2
+	for t := 1; t <= len(palettes); t++ {
+		cfg.Theme = t
+		shot(fmt.Sprintf("theme%d_%s.png", t, paletteOf(t).name))
+	}
+	cfg.Theme, cfg.Layout = 3, 4
+	shot("theme_blue_big.png")
+
+	// состояние «нет света» (идёт отключение) для всех 5 видов
+	snapNow = time.Date(2026, 12, 20, 17, 0, 0, 0, time.Local)
+	cfg.City, cfg.Queue, cfg.Theme = "uzh", "4.2", 1
+	sched = &Sched{City: "uzh", Today: &Day{Date: dayKey(snapNow),
+		Q: map[string][]Interval{"4.2": {{A: 16 * 60, B: 18 * 60}}}}}
+	for layout := 1; layout <= 5; layout++ {
+		cfg.Layout = layout
+		shot(fmt.Sprintf("off%d_%s.png", layout, names[layout]))
+	}
+	snapNow = now
+
+	// 3) Днепр (ДТЕК): 18 очередей, вид «Шкала»
+	dn := &Sched{City: "dnipro", Today: &Day{
+		Date: dayKey(now),
+		Q: map[string][]Interval{
+			"5.1": {{A: 9 * 60, B: 12 * 60}, {A: 16 * 60, B: 18*60 + 30}},
+		},
+	}}
+	mu.Lock()
+	sched = dn
+	scheds["dnipro"] = dn
+	mu.Unlock()
+	cfg.City, cfg.Queue, cfg.Theme, cfg.Layout = "dnipro", "5.1", 2, 5
+	shot("dnipro_5_1.png")
 }
