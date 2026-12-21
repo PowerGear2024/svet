@@ -87,9 +87,9 @@ func paintSignature(now time.Time) uint64 {
 		}
 	}
 	pulseQ := uint64(4 + 4*math.Sin(float64(now.UnixNano())/1e9*math.Pi))
-	// тик анимации: мельче интервала таймера (33 мс), чтобы перерисовка шла
-	// каждый кадр — ~30 к/с, плавно и без рывков.
-	anim := uint64(now.UnixNano() / 16000000)
+	// тик анимации: мелкий квант (4 мс), чтобы кадр отличался даже при 144 к/с —
+	// тогда перерисовка идёт каждый кадр, плавно и без рывков.
+	anim := uint64(now.UnixNano() / 4000000)
 	return h ^ pulseQ<<40 ^ anim<<44
 }
 
@@ -463,15 +463,15 @@ func titleGlow(c canvas, x, y float64, v view) {
 func layoutSize(n int) (float64, float64) {
 	switch n {
 	case 2:
-		return 298, 166 // свечение-полоса
+		return 268, 146 // свечение-полоса
 	case 3:
-		return 410, 68 // строка (у трея)
+		return 360, 56 // строка (у трея)
 	case 4:
-		return 320, 244 // большой со списком
+		return 286, 206 // большой со списком
 	case 5:
-		return 326, 166 // шкала
+		return 290, 146 // шкала
 	default:
-		return 338, 172 // кольцо
+		return 300, 128 // кольцо
 	}
 }
 
@@ -704,88 +704,88 @@ func legendRows(c canvas, x, y, w float64, v view) {
 // 1 — Кольцо: круговая шкала суток слева + статус и отсчёт справа.
 func layoutFull(c canvas, w, h float64, v view) {
 	splitX := w * 0.46
-	c.line(splitX, 14, splitX, h-14, 1, lighten(cBorder, 0.12), 110)
-	rr := math.Min(splitX-34, h-44) / 2
+	c.line(splitX, 12, splitX, h-12, 1, lighten(cBorder, 0.12), 110)
+	rr := math.Min(splitX-28, h-36) / 2
 	if rr < 24 {
 		rr = 24
 	}
 	drawRing(c, splitX/2+2, h/2, rr, math.Max(6, rr*0.14), v)
 
-	rx := splitX + 18
-	rw := w - rx - 14
-	c.text(cityQueue(v), rx, 24, rw, 14, 11, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
-	statusDot(c, rx+5, 50, 4.6, statusColor(v))
-	c.text(statusTitle(v), rx+16, 42, rw-16, 18, 12.5, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
-	titleGlow(c, rx, 66, v)
-	c.text(bigValue(v), rx, 64, rw, 32, 23, fBold, cText, DT_LEFT|DT_SINGLELINE)
-	c.text(nextEventText(v), rx, 100, rw, 16, 12, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	rx := splitX + 16
+	rw := w - rx - 12
+	c.text(cityQueue(v), rx, 14, rw, 14, 11, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
+	statusDot(c, rx+5, 40, 4.6, statusColor(v))
+	c.text(statusTitle(v), rx+16, 32, rw-16, 18, 12.5, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
+	titleGlow(c, rx, 56, v)
+	c.text(bigValue(v), rx, 52, rw, 32, 22, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.text(nextEventText(v), rx, 86, rw, 16, 12, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 }
 
 // 2 — Свечение: крупный отсчёт, контурная плашка, полоса-свечение по часам.
 func layoutCompact(c canvas, w, h float64, v view) {
-	p := 18.0
-	c.text(strings.ToUpper(cityQueue(v)), p, 16, w-140, 14, 10, fSemibold, cMuted, DT_LEFT|DT_SINGLELINE)
+	p := 15.0
+	c.text(strings.ToUpper(cityQueue(v)), p, 13, w-128, 14, 10, fSemibold, cMuted, DT_LEFT|DT_SINGLELINE)
 	st := strings.ToUpper(statusTitle(v))
 	pw := pillWidth(c, st, false)
-	statusPill(c, w-p-pw, 12, st, statusColor(v), false, false)
-	titleGlow(c, p, 42, v)
-	c.text(bigValue(v), p, 38, w-2*p, 36, 26, fBold, cText, DT_LEFT|DT_SINGLELINE)
-	c.text(nextEventText(v), p, 76, w-2*p, 16, 12.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
-	drawBars(c, p, 102, w-2*p, 24, v)
-	hourLabelsAt(c, p, 132, w-2*p, v, []int{0, 6, 12, 16, 20, 24})
+	statusPill(c, w-p-pw, 9, st, statusColor(v), false, false)
+	titleGlow(c, p, 38, v)
+	c.text(bigValue(v), p, 34, w-2*p, 34, 24, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.text(nextEventText(v), p, 68, w-2*p, 16, 12, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	drawBars(c, p, 92, w-2*p, 22, v)
+	hourLabelsAt(c, p, 120, w-2*p, v, []int{0, 6, 12, 16, 20, 24})
 }
 
 // 3 — Строка: горизонтальная «таблетка» у трея.
 func layoutMedium(c canvas, w, h float64, v view) {
 	cy := h / 2
-	statusDot(c, 32, cy, 13, statusColor(v))
-	c.polyFill(boltPts(32, cy, 7.5), 0xFFFFFF, 255)
-	c.text(statusTitle(v), 53, cy-14, 120, 16, 12, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
-	c.text(cityQueue(v), 53, cy+2, 120, 14, 9.5, fRegular, cMuted, DT_LEFT|DT_SINGLELINE)
+	statusDot(c, 27, cy, 11, statusColor(v))
+	c.polyFill(boltPts(27, cy, 6.5), 0xFFFFFF, 255)
+	c.text(statusTitle(v), 45, cy-14, 112, 16, 12, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
+	c.text(cityQueue(v), 45, cy+2, 112, 14, 9.5, fRegular, cMuted, DT_LEFT|DT_SINGLELINE)
 
-	bx := 176.0
-	c.text(bigValue(v), bx, cy-15, 104, 24, 17, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	bx := 156.0
+	c.text(bigValue(v), bx, cy-15, 96, 24, 17, fBold, cText, DT_LEFT|DT_SINGLELINE)
 	if v.hasUntil {
-		c.text("до "+v.untilClock, bx, cy+6, 104, 14, 10, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+		c.text("до "+v.untilClock, bx, cy+6, 96, 14, 10, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 	}
-	barsW := 112.0
-	drawBars(c, w-barsW-18, cy-10, barsW, 20, v)
+	barsW := 98.0
+	drawBars(c, w-barsW-15, cy-10, barsW, 20, v)
 }
 
 // 4 — Большой: шапка с плашкой, панель с отсчётом и шкалой, список интервалов.
 func layoutMini(c canvas, w, h float64, v view) {
-	p := 16.0
-	statusDot(c, p+5, 23, 4.6, statusColor(v))
-	c.text(cityQueue(v), p+16, 15, w-160, 16, 12, fMedium, cText, DT_LEFT|DT_SINGLELINE)
+	p := 14.0
+	statusDot(c, p+5, 21, 4.6, statusColor(v))
+	c.text(cityQueue(v), p+16, 13, w-150, 16, 12, fMedium, cText, DT_LEFT|DT_SINGLELINE)
 	pw := pillWidth(c, statusTitle(v), false)
-	statusPill(c, w-p-pw, 10, statusTitle(v), statusColor(v), true, false)
+	statusPill(c, w-p-pw, 8, statusTitle(v), statusColor(v), true, false)
 
-	py, ph := 40.0, 108.0
+	py, ph := 34.0, 98.0
 	c.roundA(p, py+1.4, w-2*p, ph, 14, 0x000000, 55)
 	c.roundGrad(p, py, w-2*p, ph, 14, lighten(cTrack, 0.06), darken(cTrack, 0.12), 255)
 	c.borderA(p+0.4, py+0.4, w-2*p-0.8, ph-0.8, 14, lighten(cBorder, 0.1), 170, 1)
 
-	ip := p + 15
-	titleGlow(c, ip, py+20, v)
-	c.text(bigValue(v), ip, py+12, w-2*ip, 34, 24, fBold, cText, DT_LEFT|DT_SINGLELINE)
-	c.text(nextEventText(v), ip, py+46, w-2*ip, 16, 12, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
-	drawBars(c, ip, py+66, w-2*ip, 24, v)
-	hourLabelsAt(c, ip, py+94, w-2*ip, v, []int{0, 6, 12, 18, 24})
+	ip := p + 14
+	titleGlow(c, ip, py+18, v)
+	c.text(bigValue(v), ip, py+10, w-2*ip, 32, 22, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.text(nextEventText(v), ip, py+42, w-2*ip, 16, 12, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	drawBars(c, ip, py+60, w-2*ip, 22, v)
+	hourLabelsAt(c, ip, py+86, w-2*ip, v, []int{0, 6, 12, 18, 24})
 
-	legendRows(c, p, py+ph+10, w-2*p, v)
+	legendRows(c, p, py+ph+8, w-2*p, v)
 }
 
 // 5 — Шкала: отсчёт + округлая полоса по часам + зелёная плашка с молнией.
 func layoutTiles(c canvas, w, h float64, v view) {
-	p := 18.0
-	c.text(cityQueue(v), p, 16, w-150, 16, 11.5, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
+	p := 15.0
+	c.text(cityQueue(v), p, 13, w-138, 16, 11.5, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
 	pw := pillWidth(c, statusTitle(v), true)
-	statusPill(c, w-p-pw, 11, statusTitle(v), statusColor(v), true, true)
-	titleGlow(c, p, 42, v)
-	c.text(bigValue(v), p, 38, w-2*p, 34, 25, fBold, cText, DT_LEFT|DT_SINGLELINE)
-	c.text(nextEventText(v), p, 74, w-2*p, 16, 12, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
-	drawBars(c, p, 100, w-2*p, 24, v)
-	hourLabelsAt(c, p, 130, w-2*p, v, []int{0, 6, 12, 16, 21, 24})
+	statusPill(c, w-p-pw, 9, statusTitle(v), statusColor(v), true, true)
+	titleGlow(c, p, 38, v)
+	c.text(bigValue(v), p, 34, w-2*p, 34, 24, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.text(nextEventText(v), p, 68, w-2*p, 16, 12, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	drawBars(c, p, 92, w-2*p, 22, v)
+	hourLabelsAt(c, p, 120, w-2*p, v, []int{0, 6, 12, 16, 21, 24})
 }
 
 func countdown(v view) (string, string) {

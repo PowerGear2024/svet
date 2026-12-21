@@ -15,11 +15,16 @@ var (
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	advapi32 = syscall.NewLazyDLL("advapi32.dll")
+	winmm    = syscall.NewLazyDLL("winmm.dll")
 
 	pRegisterClassEx  = user32.NewProc("RegisterClassExW")
 	pCreateWindowEx   = user32.NewProc("CreateWindowExW")
 	pDefWindowProc    = user32.NewProc("DefWindowProcW")
 	pGetMessage       = user32.NewProc("GetMessageW")
+	pPeekMessage      = user32.NewProc("PeekMessageW")
+	pMsgWaitForMult   = user32.NewProc("MsgWaitForMultipleObjects")
+	pGetDC            = user32.NewProc("GetDC")
+	pReleaseDC        = user32.NewProc("ReleaseDC")
 	pTranslateMessage = user32.NewProc("TranslateMessage")
 	pDispatchMessage  = user32.NewProc("DispatchMessageW")
 	pPostQuitMessage  = user32.NewProc("PostQuitMessage")
@@ -63,6 +68,10 @@ var (
 	pGdiFlush           = gdi32.NewProc("GdiFlush")
 	pIntersectClipRect  = gdi32.NewProc("IntersectClipRect")
 	pSelectClipRgn      = gdi32.NewProc("SelectClipRgn")
+	pGetDeviceCaps      = gdi32.NewProc("GetDeviceCaps")
+
+	pTimeBeginPeriod = winmm.NewProc("timeBeginPeriod")
+	pTimeEndPeriod   = winmm.NewProc("timeEndPeriod")
 
 	pGetModuleHandle  = kernel32.NewProc("GetModuleHandleW")
 	pCreateMutex      = kernel32.NewProc("CreateMutexW")
@@ -127,6 +136,7 @@ const (
 	WM_DESTROY    = 0x0002
 	WM_PAINT      = 0x000F
 	WM_CLOSE      = 0x0010
+	WM_QUIT       = 0x0012
 	WM_SETCURSOR  = 0x0020
 	WM_TIMER      = 0x0113
 	WM_MOUSEMOVE  = 0x0200
@@ -159,6 +169,10 @@ const (
 
 	TPM_RIGHTBUTTON = 0x0002
 	MF_STRING       = 0x0000
+
+	PM_REMOVE    = 0x0001
+	QS_ALLINPUT  = 0x04FF
+	VREFRESH     = 116
 
 	SM_CXSCREEN = 0
 	SM_CYSCREEN = 1

@@ -22,6 +22,7 @@ var (
 	lastUpd        time.Time
 	lastAlert      time.Time
 	lastNotify     time.Time
+	lastCursorTick time.Time
 	fetching       bool
 	fetchOK        bool
 	fetchFails     int
@@ -104,7 +105,9 @@ func main() {
 	renderWindow()
 	call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
 	call(pSetWindowPos, winHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
-	call(pSetTimer, winHwnd, 1, 33, 0) // ~30 кадров/с для плавной анимации
+	initFrameRate()                // цель — частота монитора (максимум на мощных)
+	call(pTimeBeginPeriod, 1)      // точный таймер для плавных 60+ к/с
+	defer call(pTimeEndPeriod, 1)
 
 	lastUpd = time.Now()
 	lastAlert = lastUpd
@@ -116,10 +119,117 @@ func main() {
 	go checkUpdate(false)
 	go startupBackground()
 
+	// Покадровый цикл: сами задаём темп (WinAPI-таймер не умеет <15 мс).
+	// Между кадрами спим в MsgWaitForMultipleObjects — просыпаемся по сообщению
+	// или к следующему кадру, поэтому нет холостой загрузки CPU.
 	var msg MSG
-	for call(pGetMessage, uintptr(unsafe.Pointer(&msg)), 0, 0, 0) != 0 {
-		call(pTranslateMessage, uintptr(unsafe.Pointer(&msg)))
-		call(pDispatchMessage, uintptr(unsafe.Pointer(&msg)))
+	for {
+		for call(pPeekMessage, uintptr(unsafe.Pointer(&msg)), 0, 0, 0, PM_REMOVE) != 0 {
+			if msg.Message == WM_QUIT {
+				return
+			}
+			call(pTranslateMessage, uintptr(unsafe.Pointer(&msg)))
+			call(pDispatchMessage, uintptr(unsafe.Pointer(&msg)))
+		}
+		now := time.Now()
+		housekeep(now)
+		if dragging || frameChanged(now) {
+			t0 := time.Now()
+			renderWindow()
+			noteFrameCost(time.Since(t0))
+		}
+		waitMs := frameInterval().Milliseconds() - time.Since(now).Milliseconds()
+		if waitMs < 1 {
+			waitMs = 1
+		}
+		if waitMs > 100 {
+			waitMs = 100
+		}
+		call(pMsgWaitForMult, 0, 0, 0, uintptr(waitMs), QS_ALLINPUT)
+	}
+}
+
+// ---------- частота кадров ----------
+
+var (
+	frameTargetMs float64 // базовый интервал по частоте монитора
+	renderEMA     float64 // скользящее среднее времени кадра, мс
+)
+
+// initFrameRate: целимся в частоту монитора (максимум на мощных ПК),
+// но не ниже 60 и не выше 144 к/с.
+func initFrameRate() {
+	hz := displayHz()
+	if hz < 60 {
+		hz = 60
+	}
+	if hz > 144 {
+		hz = 144
+	}
+	frameTargetMs = 1000.0 / float64(hz)
+}
+
+func displayHz() int {
+	hdc := call(pGetDC, 0)
+	if hdc == 0 {
+		return 60
+	}
+	hz := int(call(pGetDeviceCaps, hdc, VREFRESH))
+	call(pReleaseDC, 0, hdc)
+	if hz < 60 { // 0/1 = «аппаратный по умолчанию»
+		return 60
+	}
+	return hz
+}
+
+func noteFrameCost(d time.Duration) {
+	ms := float64(d.Microseconds()) / 1000.0
+	if renderEMA == 0 {
+		renderEMA = ms
+	} else {
+		renderEMA = renderEMA*0.9 + ms*0.1
+	}
+}
+
+// frameInterval: на мощных ПК = частота монитора; на слабых автоматически
+// разрежаем (не планируем кадр чаще, чем реально успеваем его нарисовать),
+// чтобы не грузить систему. Нижняя граница темпа — ~20 к/с.
+func frameInterval() time.Duration {
+	ms := frameTargetMs
+	if renderEMA*1.3 > ms {
+		ms = renderEMA * 1.3
+	}
+	if ms > 50 {
+		ms = 50
+	}
+	return time.Duration(ms * float64(time.Millisecond))
+}
+
+func housekeep(now time.Time) {
+	if now.Sub(lastCursorTick) >= 30*time.Millisecond {
+		lastCursorTick = now
+		tickBoltCursor()
+	}
+	if now.Sub(lastNotify) >= time.Second {
+		lastNotify = now
+		checkNotify(now)
+	}
+	if !toastUntil.IsZero() && now.After(toastUntil) {
+		hideToast()
+	}
+	if takeAlertToast() {
+		showAlertToast()
+	}
+	if time.Since(lastAlert) > 45*time.Second {
+		lastAlert = time.Now()
+		go pollAlerts()
+	}
+	if fetchDue() {
+		go refresh() // проверка графиков каждые 30 минут
+	}
+	if time.Since(lastUpd) > time.Hour { // тихая проверка обновлений раз в час
+		lastUpd = time.Now()
+		go checkUpdate(false)
 	}
 }
 
@@ -241,34 +351,6 @@ func cursorPos() (int, int) {
 
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
-	case WM_TIMER:
-		tickBoltCursor()
-		now := time.Now()
-		if now.Sub(lastNotify) >= time.Second {
-			lastNotify = now
-			checkNotify(now)
-		}
-		if !toastUntil.IsZero() && now.After(toastUntil) {
-			hideToast()
-		}
-		if takeAlertToast() {
-			showAlertToast()
-		}
-		if time.Since(lastAlert) > 45*time.Second {
-			lastAlert = time.Now()
-			go pollAlerts()
-		}
-		if fetchDue() {
-			go refresh() // проверка графиков каждые 30 минут
-		}
-		if time.Since(lastUpd) > time.Hour { // тихая проверка обновлений раз в час
-			lastUpd = time.Now()
-			go checkUpdate(false)
-		}
-		if dragging || frameChanged(now) {
-			renderWindow()
-		}
-		return 0
 	case WM_LBUTTONDN:
 		cx, cy := cursorPos()
 		dragging, dragDX, dragDY = true, cx-winX, cy-winY
