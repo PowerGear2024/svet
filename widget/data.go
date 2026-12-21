@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -371,9 +372,14 @@ func fetchUzh(now time.Time) (*Sched, error) {
 	today, tom := dayKey(now), dayKey(now.AddDate(0, 0, 1))
 	nowMin := now.Hour()*60 + now.Minute()
 
-	cmdOpt, errC := getOption("pw_gpv_nek_comand")
-	tOpt, errT := getOption("pw_gpv_image_today")
-	mOpt, _ := getOption("pw_gpv_image_tomorrow")
+	var cmdOpt, tOpt, mOpt option
+	var errC, errT error
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); cmdOpt, errC = getOption("pw_gpv_nek_comand") }()
+	go func() { defer wg.Done(); tOpt, errT = getOption("pw_gpv_image_today") }()
+	go func() { defer wg.Done(); mOpt, _ = getOption("pw_gpv_image_tomorrow") }()
+	wg.Wait()
 	if errC != nil && errT != nil {
 		return nil, errT
 	}

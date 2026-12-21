@@ -20,8 +20,24 @@ var (
 	dragDX, dragDY int
 	lastFetch      time.Time
 	lastUpd        time.Time
+	lastAlert      time.Time
+	lastNotify     time.Time
 	fetching       bool
+	fetchOK        bool
+	fetchFails     int
+	paintSig       uint64
 )
+
+// startupBackground — операции, которые не должны задерживать показ окна
+// (запускаются в отдельной горутине сразу после создания окна).
+func startupBackground() {
+	defer func() { _ = recover() }()
+	os.Remove(selfExe() + ".old") // хвост прошлого обновления
+	machineID()                   // создать/восстановить локальную метку ПК
+	if autostartEnabled() {       // поправить путь автозапуска, если exe перенесли
+		autostartSet(true, selfExe())
+	}
+}
 
 func main() {
 	runtime.LockOSThread()
@@ -31,33 +47,22 @@ func main() {
 		os.Stdout.WriteString(wgtVer + "\n")
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--snapshot" {
+		dir := "snap"
+		if len(os.Args) > 2 {
+			dir = os.Args[2]
+		}
+		gdipStart()
+		runSnapshot(dir)
+		return
+	}
 	relaunch := len(os.Args) > 1 && os.Args[1] == "--relaunch"
-
-	call(pCreateMutex, 0, 0, wptr("SvetWidget.SingleInstance"))
-	if call(pGetLastError) == 183 { // ERROR_ALREADY_EXISTS
-		if !relaunch {
-			return
-		}
-		ok := false // самообновление: ждём, пока старая копия выйдет
-		for i := 0; i < 50; i++ {
-			time.Sleep(100 * time.Millisecond)
-			call(pCreateMutex, 0, 0, wptr("SvetWidget.SingleInstance"))
-			if call(pGetLastError) != 183 {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			return
-		}
+	if !claimInstance(relaunch) {
+		return
 	}
 
 	gdipStart()
 	loadConfig()
-	os.Remove(selfExe() + ".old") // хвост прошлого обновления
-	if autostartEnabled() {       // обновить путь, если exe перенесли
-		autostartSet(true, selfExe())
-	}
 
 	resizeDims()
 	screenW := int(call(pGetSystemMetrics, SM_CXSCREEN))
@@ -67,9 +72,17 @@ func main() {
 		winX, winY = screenW-winW-S(18), S(22)
 	}
 	winX, winY = clampPos(winX, winY)
+	if cfg.X >= 0 && cfg.Y >= 0 && (cfg.X != winX || cfg.Y != winY) {
+		cfg.X, cfg.Y = winX, winY
+		saveConfig()
+	}
 
 	hinst := call(pGetModuleHandle, 0)
-	cursor := call(pLoadCursor, 0, 32512)
+	refreshBoltCursor()
+	cursor := currentBoltCursor()
+	if cursor == 0 {
+		cursor = call(pLoadCursor, 0, 32512)
+	}
 	wc := WNDCLASSEX{
 		Size:      uint32(unsafe.Sizeof(WNDCLASSEX{})),
 		WndProc:   syscall.NewCallback(wndProc),
@@ -91,11 +104,17 @@ func main() {
 	renderWindow()
 	call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
 	call(pSetWindowPos, winHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
-	call(pSetTimer, winHwnd, 1, 33, 0) // ~30 fps — плавная анимация
+	call(pSetTimer, winHwnd, 1, 100, 0) // 10 кадров/с: анимация есть, нагрузка ниже
 
 	lastUpd = time.Now()
+	lastAlert = lastUpd
+	lastFetch = lastUpd
+	// Тяжёлые/сетевые операции — в фоне, чтобы окно появлялось мгновенно
+	// даже на слабых ПК (ничего из этого не задерживает запуск).
 	go refresh()
+	go pollAlerts()
 	go checkUpdate(false)
+	go startupBackground()
 
 	var msg MSG
 	for call(pGetMessage, uintptr(unsafe.Pointer(&msg)), 0, 0, 0) != 0 {
@@ -117,34 +136,101 @@ func resizeWindow() {
 	renderWindow()
 }
 
-// clampPos держит окно в пределах экрана.
+type monitorInfo struct {
+	Size          uint32
+	Monitor, Work RECT
+	Flags         uint32
+}
+
+func workArea() RECT {
+	var r RECT
+	call(pSysParamInfo, 0x30, 0, uintptr(unsafe.Pointer(&r)), 0) // SPI_GETWORKAREA
+	return r
+}
+
+// workAreaAt — рабочая область монитора без панели задач.
+func workAreaAt(x, y int) RECT {
+	pt := uint64(uint32(int32(x))) | uint64(uint32(int32(y)))<<32
+	m := call(pMonitorFromPoint, uintptr(pt), 2) // MONITOR_DEFAULTTONEAREST
+	mi := monitorInfo{Size: uint32(unsafe.Sizeof(monitorInfo{}))}
+	if m == 0 || call(pGetMonitorInfo, m, uintptr(unsafe.Pointer(&mi))) == 0 {
+		return workArea()
+	}
+	return mi.Work
+}
+
+// clampPos держит окно в рабочей области: на панель задач не заезжает
+// ни при запуске, ни при перетаскивании, ни при смене размера.
 func clampPos(x, y int) (int, int) {
-	sw := int(call(pGetSystemMetrics, SM_CXSCREEN))
-	sh := int(call(pGetSystemMetrics, SM_CYSCREEN))
-	if x > sw-winW {
-		x = sw - winW
+	wa := workAreaAt(x+winW/2, y+winH/2)
+	if wa.Right <= wa.Left || wa.Bottom <= wa.Top {
+		return x, y
 	}
-	if y > sh-winH {
-		y = sh - winH
+	if x > int(wa.Right)-winW {
+		x = int(wa.Right) - winW
 	}
-	if x < 0 {
-		x = 0
+	if y > int(wa.Bottom)-winH {
+		y = int(wa.Bottom) - winH
 	}
-	if y < 0 {
-		y = 0
+	if x < int(wa.Left) {
+		x = int(wa.Left)
+	}
+	if y < int(wa.Top) {
+		y = int(wa.Top)
 	}
 	return x, y
 }
 
 func refresh() {
+	mu.Lock()
 	if fetching {
+		mu.Unlock()
 		return
 	}
 	fetching = true
-	defer func() { fetching = false; lastFetch = time.Now() }()
-	if s, err := fetchSched(cfg.City, time.Now()); err == nil && s != nil {
+	city := cfg.City
+	mu.Unlock()
+	s, err := fetchSched(city, time.Now())
+	mu.Lock()
+	ok := err == nil && s != nil
+	if ok {
 		sched = s
+		if s.City == "kyiv" || s.City == "dnipro" {
+			scheds[s.City] = s
+		}
 	}
+	fetching = false
+	fetchOK = ok
+	if ok {
+		fetchFails = 0
+	} else {
+		fetchFails++
+	}
+	lastFetch = time.Now()
+	mu.Unlock()
+}
+
+func fetchDue() bool {
+	mu.Lock()
+	defer mu.Unlock()
+	if fetching || lastFetch.IsZero() {
+		return false
+	}
+	return time.Since(lastFetch) > fetchWaitLocked()
+}
+
+// fetchWaitLocked — пауза до следующей попытки. При успехе — 30 минут.
+// При неудачах пауза растёт (2,4,8,16,30 мин) и упирается в 30 — чтобы при
+// недоступном источнике не долбить сеть и не грузить систему.
+func fetchWaitLocked() time.Duration {
+	if fetchOK {
+		return 30 * time.Minute
+	}
+	d := time.Duration(1<<min(fetchFails, 5)) * time.Minute
+	if d > 30*time.Minute {
+		d = 30 * time.Minute
+	}
+	return d
 }
 
 func cursorPos() (int, int) {
@@ -156,18 +242,31 @@ func cursorPos() (int, int) {
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case WM_TIMER:
-		renderWindow()
+		tickBoltCursor()
 		now := time.Now()
-		checkNotify(now)
+		if now.Sub(lastNotify) >= time.Second {
+			lastNotify = now
+			checkNotify(now)
+		}
 		if !toastUntil.IsZero() && now.After(toastUntil) {
 			hideToast()
 		}
-		if time.Since(lastFetch) > 30*time.Minute && !fetching {
+		if takeAlertToast() {
+			showAlertToast()
+		}
+		if time.Since(lastAlert) > 45*time.Second {
+			lastAlert = time.Now()
+			go pollAlerts()
+		}
+		if fetchDue() {
 			go refresh() // проверка графиков каждые 30 минут
 		}
-		if time.Since(lastUpd) > 3*time.Hour {
+		if time.Since(lastUpd) > time.Hour { // тихая проверка обновлений раз в час
 			lastUpd = time.Now()
 			go checkUpdate(false)
+		}
+		if dragging || frameChanged(now) {
+			renderWindow()
 		}
 		return 0
 	case WM_LBUTTONDN:
@@ -197,9 +296,14 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		onCommand(int(wParam & 0xffff))
 		return 0
 	case WM_SETCURSOR:
-		call(pSetCursor, call(pLoadCursor, 0, 32512))
+		applyBoltCursor()
 		return 1
 	case WM_DESTROY, WM_CLOSE:
+		freeBoltCursor()
+		if instMutex != 0 {
+			call(pCloseHandle, instMutex)
+			instMutex = 0
+		}
 		call(pPostQuitMessage, 0)
 		return 0
 	}

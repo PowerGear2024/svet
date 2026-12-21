@@ -110,7 +110,7 @@ func autostartSet(on bool, exe string) bool {
 
 // autostartEnabled — проверка: задача в Планировщике ИЛИ запись в реестре.
 func autostartEnabled() bool {
-	return taskExists() || regRunEnabled()
+	return regRunEnabled() || taskExists()
 }
 
 func taskExists() bool {

@@ -15,8 +15,7 @@ var (
 	pRegDeleteValue  = advapi32.NewProc("RegDeleteValueW")
 	pRegCloseKey     = advapi32.NewProc("RegCloseKey")
 
-	pCreateMenu  = user32.NewProc("CreateMenu")
-	pGetCursorP2 = user32.NewProc("GetCursorPos")
+	pCreateMenu = user32.NewProc("CreateMenu")
 )
 
 const (

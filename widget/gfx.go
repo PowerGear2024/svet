@@ -37,6 +37,8 @@ var (
 	pGdipDrawLines        = gdiplus.NewProc("GdipDrawLines")
 	pGdipDrawArcI         = gdiplus.NewProc("GdipDrawArc")
 	pGdipCreateLineBrush  = gdiplus.NewProc("GdipCreateLineBrush")
+	pGdipSetClipRect      = gdiplus.NewProc("GdipSetClipRect")
+	pGdipResetClip        = gdiplus.NewProc("GdipResetClip")
 )
 
 func gdipStart() {
@@ -116,7 +118,6 @@ func (c canvas) path(x, y, w, h, r float64) uintptr {
 	return p
 }
 
-func (c canvas) round(x, y, w, h, r float64, cl col)              { c.roundA(x, y, w, h, r, cl, 255) }
 func (c canvas) roundA(x, y, w, h, r float64, cl col, a uint8) {
 	p := c.path(x, y, w, h, r)
 	b := c.brush(cl, a)
@@ -175,35 +176,10 @@ func (c canvas) glow(cx, cy, r float64, cl col, a uint8) {
 func lighten(c col, t float64) col { return mix(c, 0xFFFFFF, t) }
 func darken(c col, t float64) col  { return mix(c, 0x000000, t) }
 
-func (c canvas) fill(x, y, w, h float64, cl col, a uint8) {
-	b := c.brush(cl, a)
-	call(pGdipFillRectangle, c.g, b, f32(px(x)), f32(px(y)), f32(px(w)), f32(px(h)))
-	call(pGdipDeleteBrush, b)
-}
-
 func (c canvas) circleA(cx, cy, r float64, cl col, a uint8) {
 	b := c.brush(cl, a)
 	call(pGdipFillEllipse, c.g, b, f32(px(cx-r)), f32(px(cy-r)), f32(px(2*r)), f32(px(2*r)))
 	call(pGdipDeleteBrush, b)
-}
-
-func (c canvas) ringA(cx, cy, r, width float64, cl col, a uint8) {
-	var pen uintptr
-	call(pGdipCreatePen1, cl.argb(a), f32(px(width)), 2, uintptr(unsafe.Pointer(&pen)))
-	call(pGdipDrawEllipse, c.g, pen, f32(px(cx-r)), f32(px(cy-r)), f32(px(2*r)), f32(px(2*r)))
-	call(pGdipDeletePen, pen)
-}
-
-func (c canvas) arc(cx, cy, r, start, sweep, width float64, cl col, a uint8) {
-	if sweep <= 0 || r <= 0 {
-		return
-	}
-	var pen uintptr
-	call(pGdipCreatePen1, cl.argb(a), f32(px(width)), 2, uintptr(unsafe.Pointer(&pen)))
-	call(pGdipSetPenStartCap, pen, 2) // round
-	call(pGdipSetPenEndCap, pen, 2)
-	call(pGdipDrawArcI, c.g, pen, f32(px(cx-r)), f32(px(cy-r)), f32(px(2*r)), f32(px(2*r)), f32(start), f32(sweep))
-	call(pGdipDeletePen, pen)
 }
 
 // line — отрезок со скруглёнными торцами.
@@ -217,6 +193,31 @@ func (c canvas) line(x1, y1, x2, y2, width float64, cl col, a uint8) {
 	call(pGdipDeletePen, pen)
 }
 
+func (c canvas) pen(cl col, a uint8, width float64, round bool) uintptr {
+	var pen uintptr
+	call(pGdipCreatePen1, cl.argb(a), f32(px(width)), 2, uintptr(unsafe.Pointer(&pen)))
+	if round {
+		call(pGdipSetPenStartCap, pen, 2)
+		call(pGdipSetPenEndCap, pen, 2)
+	}
+	return pen
+}
+
+// ring — кольцо (контур круга) заданной толщины.
+func (c canvas) ring(cx, cy, r, width float64, cl col, a uint8) {
+	pen := c.pen(cl, a, width, false)
+	call(pGdipDrawEllipse, c.g, pen, f32(px(cx-r)), f32(px(cy-r)), f32(px(2*r)), f32(px(2*r)))
+	call(pGdipDeletePen, pen)
+}
+
+// arc — дуга окружности со скруглёнными торцами (start/sweep — градусы).
+func (c canvas) arc(cx, cy, r, start, sweep, width float64, cl col, a uint8) {
+	pen := c.pen(cl, a, width, true)
+	call(pGdipDrawArcI, c.g, pen,
+		f32(px(cx-r)), f32(px(cy-r)), f32(px(2*r)), f32(px(2*r)), f32(start), f32(sweep))
+	call(pGdipDeletePen, pen)
+}
+
 // polyFill / polyLine — для графиков.
 func (c canvas) polyFill(pts []pointF, cl col, a uint8) {
 	if len(pts) < 3 {
@@ -225,19 +226,6 @@ func (c canvas) polyFill(pts []pointF, cl col, a uint8) {
 	b := c.brush(cl, a)
 	call(pGdipFillPolygon, c.g, b, uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts)), 0)
 	call(pGdipDeleteBrush, b)
-}
-
-func (c canvas) polyLine(pts []pointF, width float64, cl col, a uint8) {
-	if len(pts) < 2 {
-		return
-	}
-	var pen uintptr
-	call(pGdipCreatePen1, cl.argb(a), f32(px(width)), 2, uintptr(unsafe.Pointer(&pen)))
-	call(pGdipSetPenStartCap, pen, 2)
-	call(pGdipSetPenEndCap, pen, 2)
-	call(pGdipSetPenLineJoin, pen, 2) // round join
-	call(pGdipDrawLines, c.g, pen, uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts)))
-	call(pGdipDeletePen, pen)
 }
 
 // ---------- текст ----------
@@ -280,4 +268,15 @@ func (c canvas) measure(s string, size float64, weight int) float64 {
 	call(pSelectObject, c.dc, font(uiFace, size, weight))
 	call(pDrawText, c.dc, wptr(s), ^uintptr(0), uintptr(unsafe.Pointer(&r)), DT_SINGLELINE|DT_NOPREFIX|DT_CALCRECT)
 	return float64(r.Right-r.Left) / scale
+}
+
+func (c canvas) clip(x, y, w, h float64) {
+	r := c.rect(x, y, w, h)
+	call(pIntersectClipRect, c.dc, uintptr(r.Left), uintptr(r.Top), uintptr(r.Right), uintptr(r.Bottom))
+	call(pGdipSetClipRect, c.g, f32(px(x)), f32(px(y)), f32(px(w)), f32(px(h)), 0)
+}
+
+func (c canvas) unclip() {
+	call(pSelectClipRgn, c.dc, 0)
+	call(pGdipResetClip, c.g)
 }

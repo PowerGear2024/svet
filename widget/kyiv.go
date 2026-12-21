@@ -112,12 +112,14 @@ func kyivParse(body []byte, now time.Time) (*Sched, error) {
 }
 
 // queuesFor — очереди (группы) города в порядке номеров.
+// Киев и Днепр имеют свой набор групп — берём их из загруженного графика.
 func queuesFor(city string) []string {
-	if cityID(city) != "kyiv" {
+	id := cityID(city)
+	if id != "kyiv" && id != "dnipro" {
 		return Queues
 	}
 	mu.Lock()
-	s := scheds["kyiv"]
+	s := scheds[id]
 	var names []string
 	if s != nil {
 		seen := map[string]bool{}
@@ -135,6 +137,9 @@ func queuesFor(city string) []string {
 	}
 	mu.Unlock()
 	if len(names) == 0 {
+		if id == "dnipro" {
+			return dniproQueues
+		}
 		return kyivQueues
 	}
 	sort.Slice(names, func(i, j int) bool { return queueLess(names[i], names[j]) })

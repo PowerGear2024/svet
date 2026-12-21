@@ -18,8 +18,7 @@ const (
 	idNotifyBase  = 700
 )
 
-var layoutNames = []string{"", "Большой", "Компактный", "Средний", "Минимал", "Плитка"}
-var scaleNames = []string{"", "Полоса", "Столбики", "Свечение", "Точки", "Сетка"}
+var layoutNames = []string{"", "Кольцо", "Свечение", "Строка", "Большой", "Шкала"}
 var opacityLevels = []int{100, 90, 80, 70, 60, 50}
 var notifyLevels = []int{0, 5, 10, 15, 30, 60}
 
@@ -41,44 +40,41 @@ func showMenu(hwnd uintptr) {
 	m := call(pCreatePopupMenu)
 
 	city := subMenu()
+	cur := cfgCopy()
 	for i, ci := range cityCatalog {
-		menuItem(city, checkFlag(ci.ID == cfg.City), uintptr(idCityBase+i), ci.Name)
+		menuItem(city, checkFlag(ci.ID == cur.City), uintptr(idCityBase+i), ci.Name)
 	}
 	menuItem(m, MF_POPUP, city, "Город")
 
 	queue := subMenu()
-	for i, q := range Queues {
-		menuItem(queue, checkFlag(q == cfg.Queue), uintptr(idQueueBase+i), "Очередь "+q)
+	qs := queuesFor(cfgCopy().City)
+	curQ := cfgCopy().Queue
+	for i, q := range qs {
+		menuItem(queue, checkFlag(q == curQ), uintptr(idQueueBase+i), "Очередь "+q)
 	}
 	menuItem(m, MF_POPUP, queue, "Очередь")
 
 	lay := subMenu()
 	for n := 1; n <= 5; n++ {
-		menuItem(lay, checkFlag(n == cfg.Layout), uintptr(idLayoutBase+n), layoutNames[n])
+		menuItem(lay, checkFlag(n == cur.Layout), uintptr(idLayoutBase+n), layoutNames[n])
 	}
 	menuItem(m, MF_POPUP, lay, "Вид виджета")
 
-	sc := subMenu()
-	for n := 1; n <= 5; n++ {
-		menuItem(sc, checkFlag(n == cfg.Scale), uintptr(idScaleBase+n), scaleNames[n])
-	}
-	menuItem(m, MF_POPUP, sc, "Дизайн шкалы")
-
 	th := subMenu()
 	for i, p := range palettes {
-		menuItem(th, checkFlag(i+1 == cfg.Theme), uintptr(idThemeBase+i+1), p.name)
+		menuItem(th, checkFlag(i+1 == cur.Theme), uintptr(idThemeBase+i+1), p.name)
 	}
 	menuItem(m, MF_POPUP, th, "Цвет")
 
 	op := subMenu()
 	for i, lvl := range opacityLevels {
-		menuItem(op, checkFlag(lvl == cfg.Opacity), uintptr(idOpacityBase+i), itoa(lvl)+"%")
+		menuItem(op, checkFlag(lvl == cur.Opacity), uintptr(idOpacityBase+i), itoa(lvl)+"%")
 	}
 	menuItem(m, MF_POPUP, op, "Прозрачность")
 
 	nf := subMenu()
 	for i, lvl := range notifyLevels {
-		menuItem(nf, checkFlag(lvl == cfg.NotifyMin), uintptr(idNotifyBase+i), notifyLabel(lvl))
+		menuItem(nf, checkFlag(lvl == cur.NotifyMin), uintptr(idNotifyBase+i), notifyLabel(lvl))
 	}
 	menuItem(m, MF_POPUP, nf, "Уведомление об отключении")
 
@@ -106,31 +102,61 @@ func onCommand(id int) {
 	case id == idAutostart:
 		autostartSet(!autostartEnabled(), selfExe())
 	case id >= idCityBase && id < idCityBase+len(cityCatalog):
+		mu.Lock()
 		cfg.City = cityCatalog[id-idCityBase].ID
+		qs := queuesFor(cfg.City)
+		ok := false
+		for _, q := range qs {
+			if q == cfg.Queue {
+				ok = true
+				break
+			}
+		}
+		if !ok && len(qs) > 0 {
+			cfg.Queue = qs[0]
+		}
+		mu.Unlock()
 		saveConfig()
 		go refresh()
-	case id >= idQueueBase && id < idQueueBase+len(Queues):
-		cfg.Queue = Queues[id-idQueueBase]
+		warnRegionAlert()
+	case id >= idQueueBase && id < idQueueBase+len(queuesFor(cfgCopy().City)):
+		qs := queuesFor(cfgCopy().City)
+		mu.Lock()
+		cfg.Queue = qs[id-idQueueBase]
+		mu.Unlock()
 		saveConfig()
 		renderWindow()
+		warnRegionAlert()
 	case id > idLayoutBase && id <= idLayoutBase+5:
+		mu.Lock()
 		cfg.Layout = id - idLayoutBase
+		mu.Unlock()
 		saveConfig()
 		resizeWindow()
 	case id > idScaleBase && id <= idScaleBase+5:
+		mu.Lock()
 		cfg.Scale = id - idScaleBase
+		mu.Unlock()
 		saveConfig()
 		renderWindow()
 	case id > idThemeBase && id <= idThemeBase+len(palettes):
+		mu.Lock()
 		cfg.Theme = id - idThemeBase
+		mu.Unlock()
 		saveConfig()
+		refreshBoltCursor()
+		applyBoltCursor()
 		renderWindow()
 	case id >= idOpacityBase && id < idOpacityBase+len(opacityLevels):
+		mu.Lock()
 		cfg.Opacity = opacityLevels[id-idOpacityBase]
+		mu.Unlock()
 		saveConfig()
 		renderWindow()
 	case id >= idNotifyBase && id < idNotifyBase+len(notifyLevels):
+		mu.Lock()
 		cfg.NotifyMin = notifyLevels[id-idNotifyBase]
+		mu.Unlock()
 		notifiedStart = time.Time{} // сбросить, чтобы предупредить заново
 		saveConfig()
 	}

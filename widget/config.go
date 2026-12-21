@@ -70,7 +70,8 @@ func loadConfig() {
 func saveConfig() {
 	p := cfgPath()
 	os.MkdirAll(filepath.Dir(p), 0o755)
-	if data, err := json.MarshalIndent(cfg, "", "  "); err == nil {
+	c := cfgCopy()
+	if data, err := json.MarshalIndent(c, "", "  "); err == nil {
 		os.WriteFile(p, data, 0o644)
 	}
 }

@@ -39,6 +39,45 @@ func getSurf(w, h int) *surf {
 	return s
 }
 
+var (
+	cornerMask []byte
+	maskW, maskH int
+	maskR        float64
+)
+
+// cornerCoverage кэширует сглаживание углов: считать hypot каждый кадр незачем.
+func cornerCoverage(w, h int, r float64) []byte {
+	if cornerMask != nil && maskW == w && maskH == h && maskR == r {
+		return cornerMask
+	}
+	m := make([]byte, w*h)
+	for i := range m {
+		m[i] = 255
+	}
+	ri := int(math.Ceil(r))
+	for y := 0; y < h; y++ {
+		fy := float64(y) + 0.5
+		dy := math.Max(math.Max(r-fy, fy-(float64(h)-r)), 0)
+		if dy <= 0 {
+			continue
+		}
+		for x := 0; x < w; x++ {
+			if x >= ri && x < w-ri {
+				continue
+			}
+			fx := float64(x) + 0.5
+			dx := math.Max(math.Max(r-fx, fx-(float64(w)-r)), 0)
+			if dx <= 0 {
+				continue
+			}
+			cov := math.Max(0, math.Min(1, r-math.Hypot(dx, dy)+0.5))
+			m[y*w+x] = byte(255 * cov)
+		}
+	}
+	cornerMask, maskW, maskH, maskR = m, w, h, r
+	return m
+}
+
 // paintSurf рисует содержимое, затем скругляет углы и предумножает альфу.
 func paintSurf(s *surf, draw func(canvas), radius float64) {
 	clear(s.pix)
@@ -46,29 +85,32 @@ func paintSurf(s *surf, draw func(canvas), radius float64) {
 	draw(c)
 	c.done()
 	call(pGdiFlush)
-	w, h, r := s.w, s.h, radius
-	ri := int(math.Ceil(r))
-	for y := 0; y < h; y++ {
-		row := s.pix[y*w*4 : (y+1)*w*4]
-		fy := float64(y) + 0.5
-		dy := math.Max(math.Max(r-fy, fy-(float64(h)-r)), 0)
-		for x := 0; x < w; x++ {
-			i := x * 4
-			if dy > 0 && (x < ri || x >= w-ri) {
-				fx := float64(x) + 0.5
-				dx := math.Max(math.Max(r-fx, fx-(float64(w)-r)), 0)
-				if dx > 0 {
-					cov := math.Max(0, math.Min(1, r-math.Hypot(dx, dy)+0.5))
-					if cov < 1 {
-						row[i+0] = byte(float64(row[i+0]) * cov)
-						row[i+1] = byte(float64(row[i+1]) * cov)
-						row[i+2] = byte(float64(row[i+2]) * cov)
-						row[i+3] = byte(255 * cov)
-						continue
-					}
-				}
+	mask := cornerCoverage(s.w, s.h, radius)
+	for i := 3; i < len(s.pix); i += 4 {
+		s.pix[i] = 255
+	}
+	ri := int(math.Ceil(radius))
+	if ri < 1 {
+		return
+	}
+	for y := 0; y < s.h; y++ {
+		if y >= ri && y < s.h-ri {
+			continue
+		}
+		for x := 0; x < s.w; x++ {
+			if x >= ri && x < s.w-ri {
+				continue
 			}
-			row[i+3] = 255
+			i := y*s.w + x
+			cov := mask[i]
+			if cov == 255 {
+				continue
+			}
+			p := i * 4
+			s.pix[p+0] = byte(int(s.pix[p+0]) * int(cov) / 255)
+			s.pix[p+1] = byte(int(s.pix[p+1]) * int(cov) / 255)
+			s.pix[p+2] = byte(int(s.pix[p+2]) * int(cov) / 255)
+			s.pix[p+3] = cov
 		}
 	}
 }
@@ -79,21 +121,24 @@ var (
 	winHwnd    uintptr
 	winX, winY int // экранные координаты левого верхнего угла
 	winW, winH int // размер в пикселях
-	cardRadius = 16.0
+	cardRadius = 22.0
 )
 
 func renderWindow() {
 	if winHwnd == 0 {
 		return
 	}
+	paintSig = paintSignature(clock())
+	cardRadius = layoutRadius(cfgCopy().Layout)
 	s := getSurf(winW, winH)
 	paintSurf(s, drawWidget, px(cardRadius))
 	pt := POINT{int32(winX), int32(winY)}
 	sz := SIZE{int32(winW), int32(winH)}
 	src := POINT{}
 	a := byte(255)
-	if cfg.Opacity >= 40 && cfg.Opacity < 100 {
-		a = byte(cfg.Opacity * 255 / 100)
+	op := cfgCopy().Opacity
+	if op >= 40 && op < 100 {
+		a = byte(op * 255 / 100)
 	}
 	bl := blendFn{0, 0, a, 1}
 	call(pUpdateLayeredWin, winHwnd, 0, uintptr(unsafe.Pointer(&pt)), uintptr(unsafe.Pointer(&sz)), s.dc,

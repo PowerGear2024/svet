@@ -27,6 +27,8 @@ var (
 	pSetWindowPos     = user32.NewProc("SetWindowPos")
 	pLoadCursor       = user32.NewProc("LoadCursorW")
 	pSetCursor        = user32.NewProc("SetCursor")
+	pCreateIconIndirect = user32.NewProc("CreateIconIndirect")
+	pDestroyCursor    = user32.NewProc("DestroyCursor")
 	pSetTimer         = user32.NewProc("SetTimer")
 	pGetCursorPos     = user32.NewProc("GetCursorPos")
 	pSetCapture       = user32.NewProc("SetCapture")
@@ -34,6 +36,8 @@ var (
 	pUpdateLayeredWin = user32.NewProc("UpdateLayeredWindow")
 	pDrawText         = user32.NewProc("DrawTextW")
 	pGetSystemMetrics = user32.NewProc("GetSystemMetrics")
+	pMonitorFromPoint = user32.NewProc("MonitorFromPoint")
+	pGetMonitorInfo   = user32.NewProc("GetMonitorInfoW")
 	pSetDpiCtx        = user32.NewProc("SetProcessDpiAwarenessContext")
 	pGetDpiForSystem  = user32.NewProc("GetDpiForSystem")
 	pCreatePopupMenu  = user32.NewProc("CreatePopupMenu")
@@ -42,6 +46,10 @@ var (
 	pDestroyMenu      = user32.NewProc("DestroyMenu")
 	pSetForegroundWin = user32.NewProc("SetForegroundWindow")
 	pSysParamInfo     = user32.NewProc("SystemParametersInfoW")
+	pMessageBox       = user32.NewProc("MessageBoxW")
+	pEnumWindows      = user32.NewProc("EnumWindows")
+	pGetClassName     = user32.NewProc("GetClassNameW")
+	pGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
 
 	pCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	pSelectObject       = gdi32.NewProc("SelectObject")
@@ -51,24 +59,36 @@ var (
 	pSetBkMode          = gdi32.NewProc("SetBkMode")
 	pCreateFont         = gdi32.NewProc("CreateFontW")
 	pCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
+	pCreateBitmap       = gdi32.NewProc("CreateBitmap")
 	pGdiFlush           = gdi32.NewProc("GdiFlush")
 	pIntersectClipRect  = gdi32.NewProc("IntersectClipRect")
 	pSelectClipRgn      = gdi32.NewProc("SelectClipRgn")
 
 	pGetModuleHandle  = kernel32.NewProc("GetModuleHandleW")
 	pCreateMutex      = kernel32.NewProc("CreateMutexW")
-	pGetSystemTimes   = kernel32.NewProc("GetSystemTimes")
-	pGlobalMemStatus  = kernel32.NewProc("GlobalMemoryStatusEx")
-	pGetTickCount64   = kernel32.NewProc("GetTickCount64")
-	pGetLastError     = kernel32.NewProc("GetLastError")
-	pGetComputerName  = kernel32.NewProc("GetComputerNameW")
-
-	pRegGetValue = advapi32.NewProc("RegGetValueW")
+	pCloseHandle      = kernel32.NewProc("CloseHandle")
+	pOpenProcess      = kernel32.NewProc("OpenProcess")
+	pTerminateProcess = kernel32.NewProc("TerminateProcess")
+	pQueryImageName   = kernel32.NewProc("QueryFullProcessImageNameW")
+	pCreateToolhelp   = kernel32.NewProc("CreateToolhelp32Snapshot")
+	pProcess32First   = kernel32.NewProc("Process32FirstW")
+	pProcess32Next    = kernel32.NewProc("Process32NextW")
+	pGetCurrentProcessId = kernel32.NewProc("GetCurrentProcessId")
+	pGetLogicalDrives    = kernel32.NewProc("GetLogicalDrives")
+	pGetDriveType        = kernel32.NewProc("GetDriveTypeW")
+	pSetFileAttributes   = kernel32.NewProc("SetFileAttributesW")
 )
 
 func call(p *syscall.LazyProc, a ...uintptr) uintptr {
 	r, _, _ := p.Call(a...)
 	return r
+}
+
+// callErr возвращает код ошибки именно этого вызова. Отдельный GetLastError
+// в Go ненадёжен: между вызовами ошибку может сменить другой системный вызов.
+func callErr(p *syscall.LazyProc, a ...uintptr) (uintptr, uintptr) {
+	r, _, e := p.Call(a...)
+	return r, uintptr(e.(syscall.Errno))
 }
 
 // wptr держит UTF-16 живым до вызова syscall (иначе GC заберёт буфер).
@@ -142,6 +162,8 @@ const (
 
 	SM_CXSCREEN = 0
 	SM_CYSCREEN = 1
+	SM_CXCURSOR = 13
+	SM_CYCURSOR = 14
 
 	idExit = 1
 )
@@ -175,6 +197,28 @@ type MSG struct {
 	LParam  uintptr
 	Time    uint32
 	Pt      POINT
+}
+
+type ICONINFO struct {
+	FIcon    int32
+	XHotspot uint32
+	YHotspot uint32
+	_        uint32
+	HbmMask  uintptr
+	HbmColor uintptr
+}
+
+type processEntry32 struct {
+	Size            uint32
+	Usage           uint32
+	ProcessID       uint32
+	DefaultHeapID   uintptr
+	ModuleID        uint32
+	Threads         uint32
+	ParentProcessID uint32
+	PriClassBase    int32
+	Flags           uint32
+	ExeFile         [260]uint16
 }
 
 type BITMAPINFOHEADER struct {

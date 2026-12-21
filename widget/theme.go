@@ -26,6 +26,6 @@ func paletteOf(n int) palette {
 }
 
 func applyTheme() {
-	p := paletteOf(cfg.Theme)
+	p := paletteOf(cfgCopy().Theme)
 	tOn, tOff, tBg = p.on, p.off, p.bg
 }

@@ -15,11 +15,30 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
+var updMu sync.Mutex
+
+// trustedHost — ссылку на файл принимаем только с доменов GitHub (куда ведёт
+// подписанный манифест и его редиректы). Защита от подмены адреса загрузки.
+func trustedHost(u string) bool {
+	for _, p := range []string{
+		"https://github.com/",
+		"https://objects.githubusercontent.com/",
+		"https://release-assets.githubusercontent.com/",
+		"https://raw.githubusercontent.com/",
+	} {
+		if strings.HasPrefix(u, p) {
+			return true
+		}
+	}
+	return false
+}
+
 const (
-	wgtVer    = "1.0.0"
+	wgtVer    = "1.1.0"
 	updRepo   = "PowerGear2024/svet"
 	updPubKey = "9BCIVb+y62NZdR/WUlupA2GpkRkpbSIW43/QL1sbDqk="
 	updMaxExe = 64 << 20
@@ -57,6 +76,10 @@ func verNewer(a, b string) bool {
 
 func checkUpdate(manual bool) {
 	defer func() { _ = recover() }()
+	if !updMu.TryLock() { // одно обновление за раз (старт + таймер не пересекаются)
+		return
+	}
+	defer updMu.Unlock()
 	if manual {
 		setNotice("Проверка обновлений…")
 	}
@@ -91,7 +114,7 @@ func checkUpdate(manual bool) {
 		fail("Последняя версия: " + wgtVer)
 		return
 	}
-	if len(p.SHA256) != 64 || p.Size <= 0 || p.Size > updMaxExe || !strings.HasPrefix(p.URL, "https://") {
+	if len(p.SHA256) != 64 || p.Size <= 0 || p.Size > updMaxExe || !trustedHost(p.URL) {
 		fail("Обновление недоступно")
 		return
 	}

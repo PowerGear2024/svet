@@ -415,6 +415,7 @@ var directFetch = map[string]func(time.Time) (*Sched, error){
 	"kharkiv": fetchKharkiv,
 	"kyiv":    fetchKyiv,
 	"krop":    fetchKrop,
+	"dnipro":  fetchDnipro,
 }
 
 // withFallback выбирает график: прямой источник, а если его нет или у него

@@ -78,8 +78,14 @@ func showToast(t1, t2, t3 string) {
 		return
 	}
 	toastT1, toastT2, toastT3 = t1, t2, t3
-	screenW := int(call(pGetSystemMetrics, SM_CXSCREEN))
-	toastX, toastY = screenW-toastW-S(20), S(58)
+	wa := workAreaAt(winX+winW/2, winY+winH/2)
+	toastX, toastY = int(wa.Right)-toastW-S(20), int(wa.Top)+S(58)
+	if toastX < int(wa.Left) {
+		toastX = int(wa.Left)
+	}
+	if toastY+toastH > int(wa.Bottom) {
+		toastY = int(wa.Bottom) - toastH
+	}
 	s := toastGetSurf(toastW, toastH)
 	paintSurf(s, drawToast, px(16))
 	pt := POINT{int32(toastX), int32(toastY)}
@@ -127,7 +133,8 @@ func drawToast(c canvas) {
 
 // checkNotify показывает уведомление за cfg.NotifyMin минут до ближайшего отключения.
 func checkNotify(now time.Time) {
-	if cfg.NotifyMin <= 0 {
+	nmin := cfgCopy().NotifyMin
+	if nmin <= 0 {
 		return
 	}
 	v := buildView(now)
@@ -135,7 +142,7 @@ func checkNotify(now time.Time) {
 		return
 	}
 	left := v.until.Sub(now)
-	if left <= 0 || left > time.Duration(cfg.NotifyMin)*time.Minute {
+	if left <= 0 || left > time.Duration(nmin)*time.Minute {
 		return
 	}
 	if v.until.Equal(notifiedStart) {
