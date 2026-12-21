@@ -1,0 +1,153 @@
+package main
+
+// Сборка кадра. Дорогая часть (карточка, текст, шкала — GDI/GDI+) рисуется
+// только когда меняется содержимое, то есть примерно раз в минуту. Каждый кадр
+// — это копия готовой картинки и несколько огоньков поверх пикселей.
+//
+// Огоньки лежат ПОЗАДИ содержимого. Чтобы не перерисовывать его, снимаем его на
+// чёрном и на белом: разница даёт прозрачность каждого канала (в том числе для
+// сглаживания ClearType), и свет огонька проходит ровно там, где виден фон.
+
+import "math"
+
+// contentKey — всё, от чего зависит неподвижная часть кадра.
+type contentKey struct {
+	minute int64
+	cfg    wconfig
+	s      *Sched
+	notice string
+	failed bool
+	w, h   int
+}
+
+type layers struct {
+	key    contentKey
+	ok     bool
+	base   []byte // готовая картинка без огоньков (предумноженная, углы скруглены)
+	card   []byte // одна карточка, без содержимого
+	trans  []byte // прозрачность содержимого по каналам
+	mask   []byte // скругление углов
+	lw, lh float64
+	glow   col
+	mark   nowMark
+}
+
+// nowMark — где стоит маркер «сейчас» (его мягкий ореол дышит поверх шкалы).
+type nowMark struct {
+	x, y float64
+	ok   bool
+}
+
+var (
+	lay     layers
+	curMark nowMark
+)
+
+func currentKey(w, h int) contentKey {
+	now := clock()
+	n, until := currentNotice()
+	if !now.Before(until) {
+		n = ""
+	}
+	c := cfgCopy()
+	c.X, c.Y, c.Opacity, c.NotifyMin, c.Copies = 0, 0, 0, 0, ""
+	return contentKey{now.Unix() / 60, c, currentSched(), n, fetchFailed(), w, h}
+}
+
+func rasterize(s *surf, fill byte, draw func(canvas)) []byte {
+	for i := range s.pix {
+		s.pix[i] = fill
+	}
+	c := newCanvas(s.dc)
+	draw(c)
+	c.done()
+	call(pGdiFlush)
+	return append([]byte(nil), s.pix...)
+}
+
+func (l *layers) rebuild(s *surf, key contentKey) {
+	applyTheme()
+	n := key.cfg.Layout
+	l.lw, l.lh = layoutSize(n)
+	cardRadius = layoutRadius(n)
+	v := buildView(clock())
+	l.card = rasterize(s, 0, func(c canvas) { drawCard(c, l.lw, l.lh) })
+	curMark = nowMark{}
+	black := rasterize(s, 0, func(c canvas) { drawContent(c, n, l.lw, l.lh, v) })
+	white := rasterize(s, 255, func(c canvas) { drawContent(c, n, l.lw, l.lh, v) })
+	l.mark, l.glow = curMark, statusColor(v)
+	l.mask = cornerCoverage(s.w, s.h, px(cardRadius))
+	l.trans = white
+	l.base = make([]byte, len(black))
+	for i := 0; i < len(black); i += 4 {
+		cov := int(l.mask[i/4])
+		for k := i; k < i+3; k++ {
+			t := int(white[k]) - int(black[k])
+			if t < 0 {
+				t = 0
+			}
+			l.trans[k] = byte(t)
+			p := min(int(black[k])+(int(l.card[k])*t+127)/255, 255)
+			l.base[k] = byte((p*cov + 127) / 255)
+		}
+		l.base[i+3] = byte(cov)
+	}
+	l.key, l.ok = key, true
+}
+
+// bayer — порядок дизеринга: гасит полосы на очень слабых градиентах.
+var bayer = [16]float32{0.03, 0.53, 0.16, 0.66, 0.78, 0.28, 0.91, 0.41, 0.22, 0.72, 0.09, 0.59, 0.97, 0.47, 0.84, 0.34}
+
+func (l *layers) blend(s *surf, sp sprite, front bool) {
+	cx, cy, r := float32(px(sp.x)), float32(px(sp.y)), float32(px(sp.r))
+	if r <= 0 {
+		return
+	}
+	x0, x1 := max(0, int(cx-r)), min(s.w-1, int(cx+r)+1)
+	y0, y1 := max(0, int(cy-r)), min(s.h-1, int(cy+r)+1)
+	ch := [3]float32{float32(sp.cl & 255), float32(sp.cl >> 8 & 255), float32(sp.cl >> 16 & 255)}
+	ir2, str := 1/(r*r), float32(sp.a)
+	for y := y0; y <= y1; y++ {
+		dy := float32(y) + 0.5 - cy
+		for x := x0; x <= x1; x++ {
+			dx := float32(x) + 0.5 - cx
+			f := 1 - (dx*dx+dy*dy)*ir2
+			i := y*s.w + x
+			if f <= 0 || l.mask[i] == 0 {
+				continue
+			}
+			cov := float32(l.mask[i]) / 255
+			a := str * f * f
+			d := bayer[(y&3)<<2|x&3]
+			p := i * 4
+			for k := 0; k < 3; k++ {
+				var add float32
+				if front {
+					add = (ch[k]*cov - float32(s.pix[p+k])) * a
+				} else {
+					add = (ch[k] - float32(l.card[p+k])) * a * cov * float32(l.trans[p+k]) / 255
+				}
+				q := float32(s.pix[p+k]) + add
+				if add != 0 {
+					q += d
+				}
+				s.pix[p+k] = byte(max(0, min(q, float32(l.mask[i]))))
+			}
+		}
+	}
+}
+
+// composeFrame собирает кадр для момента t (секунды).
+func composeFrame(s *surf, t float64) {
+	if key := currentKey(s.w, s.h); !lay.ok || lay.key != key {
+		lay.rebuild(s, key)
+	}
+	copy(s.pix, lay.base)
+	for _, sp := range ambientSprites(lay.lw, lay.lh, t, lay.glow) {
+		lay.blend(s, sp, false)
+	}
+	if lay.mark.ok {
+		p := 0.5 + 0.5*math.Sin(t*math.Pi*0.8)
+		lay.blend(s, sprite{lay.mark.x, lay.mark.y, 9 + 4*p, 0.20 + 0.25*p, cText}, true)
+	}
+}

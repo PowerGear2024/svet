@@ -16,6 +16,7 @@ var (
 	alertOn      = map[string]bool{}
 	alertSeen    bool
 	alertWasOn   bool
+	alertCity    string // для какого города посчитан alertWasOn
 	alertFetch   bool
 	pendingToast bool
 )
@@ -153,7 +154,7 @@ func pollAlerts() {
 		alertMu.Unlock()
 	}()
 	body, err := httpGet(alertFeedURL, "Accept: application/json\r\n")
-	if err != nil || len(body) == 0 {
+	if err != nil || !strings.Contains(string(body), `"states"`) || !json.Valid(body) { // битый ответ — не отбой
 		return
 	}
 	on := parseAlertFeed(body)
@@ -164,10 +165,10 @@ func pollAlerts() {
 	prev := alertWasOn
 	alertOn = on
 	nowOn := on[city]
-	if alertSeen && nowOn && !prev {
+	if alertSeen && nowOn && !prev && alertCity == city {
 		pendingToast = true
 	}
-	alertWasOn = nowOn
+	alertWasOn, alertCity = nowOn, city
 	alertSeen = true
 	alertMu.Unlock()
 }

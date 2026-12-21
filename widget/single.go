@@ -1,15 +1,15 @@
 package main
 
-// Одна копия виджета. При запуске ищем и запущенный процесс, и файлы
-// Widget.exe на всех локальных дисках. Текущий файл не удаляем.
+// Одна копия виджета: при запуске проверяем только запущенные процессы, а лишние
+// файлы Widget.exe на дисках ищем один раз, в фоне.
 
 import (
 	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -17,6 +17,7 @@ import (
 
 const (
 	mbYesNo          = 0x00000004
+	mbDefNo          = 0x00000100 // MB_DEFBUTTON2
 	mbIconWarning    = 0x00000030
 	mbTopmost        = 0x00040000
 	mbSetForeground  = 0x00010000
@@ -24,7 +25,6 @@ const (
 	th32SnapProcess  = 0x00000002
 	processTerminate = 0x0001
 	processQueryInfo = 0x1000
-	driveRemovable   = 2
 	driveFixed       = 3
 )
 
@@ -145,7 +145,7 @@ func localDrives() []string {
 		}
 		root := string(rune('A'+i)) + `:\`
 		t := call(pGetDriveType, wptr(root))
-		if t == driveRemovable || t == driveFixed {
+		if t == driveFixed { // флешки не трогаем
 			out = append(out, root)
 		}
 	}
@@ -153,7 +153,6 @@ func localDrives() []string {
 }
 
 func findDiskCopies(self string) []string {
-	var mu sync.Mutex
 	seen := map[string]bool{}
 	var out []string
 	add := func(path string) {
@@ -161,50 +160,33 @@ func findDiskCopies(self string) []string {
 			return
 		}
 		key := strings.ToLower(filepath.Clean(path))
-		mu.Lock()
 		if !seen[key] {
 			seen[key] = true
 			out = append(out, path)
 		}
-		mu.Unlock()
 	}
 
-	var wg sync.WaitGroup
-	for _, root := range localDrives() {
-		wg.Add(1)
-		go func(root string) {
-			defer wg.Done()
-			_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-				if err != nil {
-					if d != nil && d.IsDir() {
-						return fs.SkipDir
-					}
-					return nil
-				}
-				if d.IsDir() {
-					if skipSearchDir(d.Name()) {
-						return fs.SkipDir
-					}
-					return nil
-				}
-				if strings.EqualFold(d.Name(), "Widget.exe") {
-					add(path)
+	for _, root := range localDrives() { // последовательно: фоновый приоритет — у этого потока
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
 				}
 				return nil
-			})
-		}(root)
-	}
-	wg.Wait()
-
-	if dir := filepath.Dir(self); dir != "" && dir != "." {
-		entries, _ := os.ReadDir(dir)
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".exe") {
-				continue
 			}
-			add(filepath.Join(dir, e.Name()))
-		}
+			if d.IsDir() {
+				if skipSearchDir(d.Name()) {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if strings.EqualFold(d.Name(), "Widget.exe") {
+				add(path)
+			}
+			return nil
+		})
 	}
+
 	return out
 }
 
@@ -225,60 +207,80 @@ func mergeCopies(running []runningCopy, disk []string) []runningCopy {
 	return out
 }
 
-func hasRunning(copies []runningCopy) bool {
-	for _, c := range copies {
-		if c.pid != 0 {
-			return true
+// inSourceTree — файл лежит в папке с исходниками (сборка разработчика).
+func inSourceTree(path string) bool {
+	dir := filepath.Dir(path)
+	for i := 0; i < 5; i++ {
+		for _, m := range []string{".git", "go.mod"} {
+			if _, err := os.Stat(filepath.Join(dir, m)); err == nil {
+				return true
+			}
 		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			break
+		}
+		dir = up
 	}
 	return false
 }
 
-func askStopAndDelete(copies []runningCopy) bool {
-	var b strings.Builder
-	b.WriteString("Найдены другие копии виджета «Світло»")
-	if len(copies) == 0 {
-		b.WriteString(".\n\n")
-	} else {
-		b.WriteString(":\n\n")
-		for _, c := range copies {
-			if c.path != "" {
-				b.WriteString(c.path)
-			} else {
-				b.WriteString("запущенная копия")
-			}
-			if c.pid != 0 {
-				b.WriteString("  (запущена)")
-			}
-			b.WriteString("\n")
-		}
-		b.WriteString("\n")
-	}
-	b.WriteString("Закрыть запущенные и удалить найденные копии?")
-	r := call(pMessageBox, 0, uintptr(unsafe.Pointer(wstr(b.String()))),
+func ask(text string) bool {
+	// по умолчанию выделено «Нет»: случайный Enter ничего не удалит
+	return call(pMessageBox, 0, uintptr(unsafe.Pointer(wstr(text))),
 		uintptr(unsafe.Pointer(wstr("Світло · Віджет"))),
-		mbYesNo|mbIconWarning|mbTopmost|mbSetForeground)
-	return r == idYes
+		mbYesNo|mbDefNo|mbIconWarning|mbTopmost|mbSetForeground) == idYes
+}
+
+// searchCopiesOnce ищет лишние Widget.exe на дисках: в фоне, с низким приоритетом
+// и один раз для каждого расположения программы. Удаляет только с согласия.
+func searchCopiesOnce() {
+	defer func() { _ = recover() }()
+	self := selfExe()
+	if self == "" || cfgCopy().Copies == self {
+		return
+	}
+	time.Sleep(2 * time.Minute)                                // не мешать входу в систему
+	runtime.LockOSThread()                                     // поток завершится вместе с горутиной
+	call(pSetThreadPriority, call(pGetCurrentThread), 0x10000) // THREAD_MODE_BACKGROUND_BEGIN
+	var found []runningCopy
+	for _, p := range findDiskCopies(self) {
+		if !inSourceTree(p) {
+			found = append(found, runningCopy{path: p})
+		}
+	}
+	call(pSetThreadPriority, call(pGetCurrentThread), 0x20000) // THREAD_MODE_BACKGROUND_END
+	mu.Lock()
+	cfg.Copies = self
+	mu.Unlock()
+	saveConfig()
+	if len(found) == 0 {
+		return
+	}
+	var b strings.Builder
+	b.WriteString("Найдены другие копии виджета:\n\n")
+	for _, c := range found {
+		b.WriteString(c.path + "\n")
+	}
+	b.WriteString("\nУдалить их? Больше спрашивать не буду.")
+	if ask(b.String()) {
+		stopAndDelete(found, self)
+	}
+}
+
+func stopCopy(pid uint32) {
+	if h := call(pOpenProcess, processTerminate, 0, uintptr(pid)); pid != 0 && h != 0 {
+		call(pTerminateProcess, h, 0)
+		call(pCloseHandle, h)
+	}
 }
 
 func stopAndDelete(copies []runningCopy, self string) {
 	for _, c := range copies {
-		if c.pid == 0 {
-			continue
+		if !samePath(c.path, self) {
+			_ = os.Remove(c.path)
+			_ = os.Remove(c.path + ".old")
 		}
-		h := call(pOpenProcess, processTerminate, 0, uintptr(c.pid))
-		if h != 0 {
-			call(pTerminateProcess, h, 0)
-			call(pCloseHandle, h)
-		}
-	}
-	time.Sleep(400 * time.Millisecond)
-	for _, c := range copies {
-		if samePath(c.path, self) {
-			continue
-		}
-		_ = os.Remove(c.path)
-		_ = os.Remove(c.path + ".old")
 	}
 }
 
@@ -307,46 +309,30 @@ func waitMutex() bool {
 	return false
 }
 
-// claimInstance — при запуске ищет копии в процессах и на дисках.
-// false — эту копию не запускать.
+// claimInstance — остаться единственной запущенной копией.
+// false — эту копию не запускать. Диски здесь не трогаем: запуск мгновенный.
 func claimInstance(relaunch bool) bool {
+	if takeMutex() {
+		return true
+	}
 	if relaunch {
-		if takeMutex() || waitMutex() {
-			return true
+		return waitMutex()
+	}
+	self := selfExe()
+	running := findRunningCopies()
+	for _, c := range running {
+		if samePath(c.path, self) {
+			return false // тот же виджет уже на экране (например, сработали оба автозапуска)
 		}
+	}
+	if len(running) == 0 {
+		return waitMutex() // прежняя копия как раз закрывается
+	}
+	if !ask("Уже запущена другая копия виджета:\n\n" + running[0].path + "\n\nЗакрыть её и запустить эту? Файл останется на месте.") {
 		return false
 	}
-
-	self := selfExe()
-	copies := mergeCopies(findRunningCopies(), findDiskCopies(self))
-	held := takeMutex()
-	if len(copies) == 0 && held {
-		return true
+	for _, c := range running {
+		stopCopy(c.pid)
 	}
-	if len(copies) == 0 && !held {
-		time.Sleep(250 * time.Millisecond)
-		copies = mergeCopies(findRunningCopies(), findDiskCopies(self))
-	}
-	if len(copies) > 0 {
-		if !askStopAndDelete(copies) {
-			if hasRunning(copies) || !held {
-				if held && instMutex != 0 {
-					call(pCloseHandle, instMutex)
-					instMutex = 0
-				}
-				return false
-			}
-		} else {
-			stopAndDelete(copies, self)
-		}
-	}
-	if held {
-		return true
-	}
-	if waitMutex() {
-		return true
-	}
-	call(pMessageBox, 0, uintptr(unsafe.Pointer(wstr("Запущенная копия виджета не закрылась."))),
-		uintptr(unsafe.Pointer(wstr("Світло · Віджет"))), mbIconWarning|mbTopmost|mbSetForeground)
-	return false
+	return waitMutex()
 }

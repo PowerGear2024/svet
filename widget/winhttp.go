@@ -6,8 +6,8 @@ package main
 import (
 	"fmt"
 	"runtime"
-	"syscall"
 	"strings"
+	"syscall"
 	"unsafe"
 )
 
@@ -99,6 +99,9 @@ func httpGet(url, headers string) ([]byte, error) {
 			break
 		}
 		out = append(out, buf[:n]...)
+		if len(out) > 65<<20 {
+			return nil, fmt.Errorf("слишком большой ответ")
+		}
 	}
 	if status != 200 {
 		return out, fmt.Errorf("HTTP %d", status)

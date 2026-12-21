@@ -15,45 +15,45 @@ var (
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	advapi32 = syscall.NewLazyDLL("advapi32.dll")
-	winmm    = syscall.NewLazyDLL("winmm.dll")
+	dwmapi   = syscall.NewLazyDLL("dwmapi.dll")
 
-	pRegisterClassEx  = user32.NewProc("RegisterClassExW")
-	pCreateWindowEx   = user32.NewProc("CreateWindowExW")
-	pDefWindowProc    = user32.NewProc("DefWindowProcW")
-	pGetMessage       = user32.NewProc("GetMessageW")
-	pPeekMessage      = user32.NewProc("PeekMessageW")
-	pMsgWaitForMult   = user32.NewProc("MsgWaitForMultipleObjects")
-	pGetDC            = user32.NewProc("GetDC")
-	pReleaseDC        = user32.NewProc("ReleaseDC")
-	pTranslateMessage = user32.NewProc("TranslateMessage")
-	pDispatchMessage  = user32.NewProc("DispatchMessageW")
-	pPostQuitMessage  = user32.NewProc("PostQuitMessage")
-	pShowWindow       = user32.NewProc("ShowWindow")
-	pSetWindowPos     = user32.NewProc("SetWindowPos")
-	pLoadCursor       = user32.NewProc("LoadCursorW")
-	pSetCursor        = user32.NewProc("SetCursor")
-	pCreateIconIndirect = user32.NewProc("CreateIconIndirect")
-	pDestroyCursor    = user32.NewProc("DestroyCursor")
-	pSetTimer         = user32.NewProc("SetTimer")
-	pGetCursorPos     = user32.NewProc("GetCursorPos")
-	pSetCapture       = user32.NewProc("SetCapture")
-	pReleaseCapture   = user32.NewProc("ReleaseCapture")
-	pUpdateLayeredWin = user32.NewProc("UpdateLayeredWindow")
-	pDrawText         = user32.NewProc("DrawTextW")
-	pGetSystemMetrics = user32.NewProc("GetSystemMetrics")
-	pMonitorFromPoint = user32.NewProc("MonitorFromPoint")
-	pGetMonitorInfo   = user32.NewProc("GetMonitorInfoW")
-	pSetDpiCtx        = user32.NewProc("SetProcessDpiAwarenessContext")
-	pGetDpiForSystem  = user32.NewProc("GetDpiForSystem")
-	pCreatePopupMenu  = user32.NewProc("CreatePopupMenu")
-	pAppendMenu       = user32.NewProc("AppendMenuW")
-	pTrackPopupMenu   = user32.NewProc("TrackPopupMenu")
-	pDestroyMenu      = user32.NewProc("DestroyMenu")
-	pSetForegroundWin = user32.NewProc("SetForegroundWindow")
-	pSysParamInfo     = user32.NewProc("SystemParametersInfoW")
-	pMessageBox       = user32.NewProc("MessageBoxW")
-	pEnumWindows      = user32.NewProc("EnumWindows")
-	pGetClassName     = user32.NewProc("GetClassNameW")
+	pRegisterClassEx          = user32.NewProc("RegisterClassExW")
+	pCreateWindowEx           = user32.NewProc("CreateWindowExW")
+	pDefWindowProc            = user32.NewProc("DefWindowProcW")
+	pGetMessage               = user32.NewProc("GetMessageW")
+	pPeekMessage              = user32.NewProc("PeekMessageW")
+	pKillTimer                = user32.NewProc("KillTimer")
+	pGetDC                    = user32.NewProc("GetDC")
+	pReleaseDC                = user32.NewProc("ReleaseDC")
+	pTranslateMessage         = user32.NewProc("TranslateMessage")
+	pDispatchMessage          = user32.NewProc("DispatchMessageW")
+	pPostQuitMessage          = user32.NewProc("PostQuitMessage")
+	pShowWindow               = user32.NewProc("ShowWindow")
+	pSetWindowPos             = user32.NewProc("SetWindowPos")
+	pLoadCursor               = user32.NewProc("LoadCursorW")
+	pSetCursor                = user32.NewProc("SetCursor")
+	pCreateIconIndirect       = user32.NewProc("CreateIconIndirect")
+	pDestroyCursor            = user32.NewProc("DestroyCursor")
+	pSetTimer                 = user32.NewProc("SetTimer")
+	pGetCursorPos             = user32.NewProc("GetCursorPos")
+	pSetCapture               = user32.NewProc("SetCapture")
+	pReleaseCapture           = user32.NewProc("ReleaseCapture")
+	pUpdateLayeredWin         = user32.NewProc("UpdateLayeredWindow")
+	pDrawText                 = user32.NewProc("DrawTextW")
+	pGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
+	pMonitorFromPoint         = user32.NewProc("MonitorFromPoint")
+	pGetMonitorInfo           = user32.NewProc("GetMonitorInfoW")
+	pSetDpiCtx                = user32.NewProc("SetProcessDpiAwarenessContext")
+	pGetDpiForSystem          = user32.NewProc("GetDpiForSystem")
+	pCreatePopupMenu          = user32.NewProc("CreatePopupMenu")
+	pAppendMenu               = user32.NewProc("AppendMenuW")
+	pTrackPopupMenu           = user32.NewProc("TrackPopupMenu")
+	pDestroyMenu              = user32.NewProc("DestroyMenu")
+	pSetForegroundWin         = user32.NewProc("SetForegroundWindow")
+	pSysParamInfo             = user32.NewProc("SystemParametersInfoW")
+	pMessageBox               = user32.NewProc("MessageBoxW")
+	pEnumWindows              = user32.NewProc("EnumWindows")
+	pGetClassName             = user32.NewProc("GetClassNameW")
 	pGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
 
 	pCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
@@ -70,24 +70,30 @@ var (
 	pSelectClipRgn      = gdi32.NewProc("SelectClipRgn")
 	pGetDeviceCaps      = gdi32.NewProc("GetDeviceCaps")
 
-	pTimeBeginPeriod = winmm.NewProc("timeBeginPeriod")
-	pTimeEndPeriod   = winmm.NewProc("timeEndPeriod")
+	pDwmFlush = dwmapi.NewProc("DwmFlush")
 
-	pGetModuleHandle  = kernel32.NewProc("GetModuleHandleW")
-	pCreateMutex      = kernel32.NewProc("CreateMutexW")
-	pCloseHandle      = kernel32.NewProc("CloseHandle")
-	pOpenProcess      = kernel32.NewProc("OpenProcess")
-	pTerminateProcess = kernel32.NewProc("TerminateProcess")
-	pQueryImageName   = kernel32.NewProc("QueryFullProcessImageNameW")
-	pCreateToolhelp   = kernel32.NewProc("CreateToolhelp32Snapshot")
-	pProcess32First   = kernel32.NewProc("Process32FirstW")
-	pProcess32Next    = kernel32.NewProc("Process32NextW")
+	pGetModuleHandle     = kernel32.NewProc("GetModuleHandleW")
+	pCreateMutex         = kernel32.NewProc("CreateMutexW")
+	pCloseHandle         = kernel32.NewProc("CloseHandle")
+	pOpenProcess         = kernel32.NewProc("OpenProcess")
+	pTerminateProcess    = kernel32.NewProc("TerminateProcess")
+	pQueryImageName      = kernel32.NewProc("QueryFullProcessImageNameW")
+	pCreateToolhelp      = kernel32.NewProc("CreateToolhelp32Snapshot")
+	pProcess32First      = kernel32.NewProc("Process32FirstW")
+	pProcess32Next       = kernel32.NewProc("Process32NextW")
 	pGetCurrentProcessId = kernel32.NewProc("GetCurrentProcessId")
 	pGetLogicalDrives    = kernel32.NewProc("GetLogicalDrives")
 	pGetDriveType        = kernel32.NewProc("GetDriveTypeW")
+	pGetCurrentThread    = kernel32.NewProc("GetCurrentThread")
+	pSetThreadPriority   = kernel32.NewProc("SetThreadPriority")
 	pSetFileAttributes   = kernel32.NewProc("SetFileAttributesW")
 )
 
+// call: адреса Go-переменных передаются в WinAPI как uintptr. Без uintptrescapes
+// они лежат на стеке горутины, а стек может переехать прямо во время вызова —
+// и Windows запишет результат по старому адресу. Директива переносит их в кучу.
+//
+//go:uintptrescapes
 func call(p *syscall.LazyProc, a ...uintptr) uintptr {
 	r, _, _ := p.Call(a...)
 	return r
@@ -95,6 +101,8 @@ func call(p *syscall.LazyProc, a ...uintptr) uintptr {
 
 // callErr возвращает код ошибки именно этого вызова. Отдельный GetLastError
 // в Go ненадёжен: между вызовами ошибку может сменить другой системный вызов.
+//
+//go:uintptrescapes
 func callErr(p *syscall.LazyProc, a ...uintptr) (uintptr, uintptr) {
 	r, _, e := p.Call(a...)
 	return r, uintptr(e.(syscall.Errno))
@@ -120,7 +128,7 @@ func wptr(s string) uintptr {
 
 var scale = 1.0
 
-func S(v float64) int   { return int(math.Round(v * scale)) }
+func S(v float64) int      { return int(math.Round(v * scale)) }
 func px(v float64) float64 { return v * scale }
 
 func setupDPI() {
@@ -133,17 +141,18 @@ func setupDPI() {
 // ---------- константы ----------
 
 const (
-	WM_DESTROY    = 0x0002
-	WM_PAINT      = 0x000F
-	WM_CLOSE      = 0x0010
-	WM_QUIT       = 0x0012
-	WM_SETCURSOR  = 0x0020
-	WM_TIMER      = 0x0113
-	WM_MOUSEMOVE  = 0x0200
-	WM_LBUTTONDN  = 0x0201
-	WM_LBUTTONUP  = 0x0202
-	WM_RBUTTONUP  = 0x0205
-	WM_COMMAND    = 0x0111
+	WM_DESTROY       = 0x0002
+	WM_PAINT         = 0x000F
+	WM_CLOSE         = 0x0010
+	WM_QUIT          = 0x0012
+	WM_SETCURSOR     = 0x0020
+	WM_DISPLAYCHANGE = 0x007E
+	WM_TIMER         = 0x0113
+	WM_MOUSEMOVE     = 0x0200
+	WM_LBUTTONDN     = 0x0201
+	WM_LBUTTONUP     = 0x0202
+	WM_RBUTTONUP     = 0x0205
+	WM_COMMAND       = 0x0111
 
 	WS_POPUP         = 0x80000000
 	WS_EX_LAYERED    = 0x00080000
@@ -159,20 +168,20 @@ const (
 	SWP_NOACTIVATE = 0x0010
 	SWP_SHOWWINDOW = 0x0040
 
-	DT_LEFT       = 0x0
-	DT_CENTER     = 0x1
-	DT_RIGHT      = 0x2
-	DT_VCENTER    = 0x4
-	DT_SINGLELINE = 0x20
-	DT_NOPREFIX   = 0x800
-	DT_CALCRECT   = 0x400
+	DT_LEFT         = 0x0
+	DT_CENTER       = 0x1
+	DT_RIGHT        = 0x2
+	DT_VCENTER      = 0x4
+	DT_SINGLELINE   = 0x20
+	DT_END_ELLIPSIS = 0x8000
+	DT_NOPREFIX     = 0x800
+	DT_CALCRECT     = 0x400
 
 	TPM_RIGHTBUTTON = 0x0002
 	MF_STRING       = 0x0000
 
-	PM_REMOVE    = 0x0001
-	QS_ALLINPUT  = 0x04FF
-	VREFRESH     = 116
+	PM_REMOVE = 0x0001
+	VREFRESH  = 116
 
 	SM_CXSCREEN = 0
 	SM_CYSCREEN = 1

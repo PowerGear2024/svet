@@ -23,9 +23,9 @@ var (
 
 func hhmm(m int) string { return fmt.Sprintf("%02d:%02d", m/60, m%60) }
 
-func tr(s string) string                   { return s }
-func trf(format string, a ...any) string   { return fmt.Sprintf(tr(format), a...) }
-func plausible(d *Day) bool                 { return true }
+func tr(s string) string                 { return s }
+func trf(format string, a ...any) string { return fmt.Sprintf(tr(format), a...) }
+func plausible(d *Day) bool              { return true }
 
 // dict — переводы (укр/англ) названий. В виджете пуст: поиск города идёт по
 // русским названиям с учётом свёртки букв (foldCity), этого достаточно.

@@ -7,15 +7,18 @@ package main
 // Приватный ключ здесь не нужен и никогда не хранится.
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -38,7 +41,7 @@ func trustedHost(u string) bool {
 }
 
 const (
-	wgtVer    = "1.1.5"
+	wgtVer    = "1.2.0"
 	updRepo   = "PowerGear2024/svet"
 	updPubKey = "9BCIVb+y62NZdR/WUlupA2GpkRkpbSIW43/QL1sbDqk="
 	updMaxExe = 64 << 20
@@ -131,29 +134,52 @@ func checkUpdate(manual bool) {
 		fail("Файл повреждён")
 		return
 	}
-	swapSelf(body)
+	if !swapSelf(body, p.Version) {
+		fail("Не удалось установить")
+	}
+}
+
+// runsAs — пробный запуск: новый exe стартует и называет ожидаемую версию.
+func runsAs(exe, ver string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "--version")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	out, err := cmd.Output()
+	return err == nil && strings.TrimSpace(string(out)) == ver
 }
 
 // swapSelf заменяет текущий exe проверенным новым и перезапускает его.
-func swapSelf(body []byte) {
+// При любой неудаче на месте остаётся прежняя рабочая версия.
+func swapSelf(body []byte, ver string) bool {
 	exe := selfExe()
 	if exe == "" {
-		return
+		return false
 	}
-	nw, old := exe+".new", exe+".old"
+	nw, old := strings.TrimSuffix(exe, ".exe")+".new.exe", exe+".old"
 	if os.WriteFile(nw, body, 0o755) != nil {
-		return
+		return false
+	}
+	if !runsAs(nw, ver) {
+		os.Remove(nw)
+		return false
 	}
 	os.Remove(old)
 	if os.Rename(exe, old) != nil { // работающий exe переименовать можно
 		os.Remove(nw)
-		return
+		return false
 	}
 	if os.Rename(nw, exe) != nil {
 		os.Rename(old, exe)
-		return
+		os.Remove(nw)
+		return false
 	}
-	_, _ = os.StartProcess(exe, []string{exe, "--relaunch"}, &os.ProcAttr{Files: []*os.File{nil, nil, nil}})
+	if _, err := os.StartProcess(exe, []string{exe, "--relaunch"}, &os.ProcAttr{Files: []*os.File{nil, nil, nil}}); err != nil {
+		os.Remove(exe)
+		os.Rename(old, exe)
+		return false
+	}
 	time.Sleep(200 * time.Millisecond)
 	os.Exit(0)
+	return true
 }

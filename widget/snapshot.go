@@ -14,7 +14,7 @@ import (
 
 func renderPNG(w, h int, path string) error {
 	s := getSurf(w, h)
-	paintSurf(s, drawWidget, px(cardRadius))
+	composeFrame(s, 12.5)
 	const m = 20
 	img := image.NewRGBA(image.Rect(0, 0, w+2*m, h+2*m))
 	for i := 0; i < len(img.Pix); i += 4 {
@@ -87,6 +87,18 @@ func runSnapshot(dir string) {
 	for layout := 1; layout <= 5; layout++ {
 		cfg.Layout = layout
 		shot(fmt.Sprintf("off%d_%s.png", layout, names[layout]))
+	}
+	snapNow = now
+
+	// самый длинный отсчёт: ближайшее отключение завтра
+	snapNow = time.Date(2026, 12, 20, 22, 42, 0, 0, time.Local)
+	cfg.City, cfg.Theme = "ivano", 2
+	sched = &Sched{City: "ivano",
+		Today:    &Day{Date: dayKey(snapNow), Q: map[string][]Interval{"4.2": {{A: 16 * 60, B: 18 * 60}}}},
+		Tomorrow: &Day{Date: dayKey(snapNow.AddDate(0, 0, 1)), Q: map[string][]Interval{"4.2": {{A: 16 * 60, B: 18 * 60}}}}}
+	for layout := 1; layout <= 5; layout++ {
+		cfg.Layout = layout
+		shot(fmt.Sprintf("long%d_%s.png", layout, names[layout]))
 	}
 	snapNow = now
 

@@ -182,13 +182,6 @@ func (c canvas) circleA(cx, cy, r float64, cl col, a uint8) {
 	call(pGdipDeleteBrush, b)
 }
 
-// ellipse — заливка эллипса с полуосями rx, ry (для куполов и т.п.).
-func (c canvas) ellipse(cx, cy, rx, ry float64, cl col, a uint8) {
-	b := c.brush(cl, a)
-	call(pGdipFillEllipse, c.g, b, f32(px(cx-rx)), f32(px(cy-ry)), f32(px(2*rx)), f32(px(2*ry)))
-	call(pGdipDeleteBrush, b)
-}
-
 // line — отрезок со скруглёнными торцами.
 func (c canvas) line(x1, y1, x2, y2, width float64, cl col, a uint8) {
 	pts := []pointF{{float32(px(x1)), float32(px(y1))}, {float32(px(x2)), float32(px(y2))}}
@@ -269,6 +262,27 @@ func (c canvas) text(s string, x, y, w, h, size float64, weight int, cl col, fla
 	call(pSetTextColor, c.dc, cl.ref())
 	call(pDrawText, c.dc, wptr(s), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|DT_NOPREFIX)
 }
+
+// textFit — строка, которая гарантированно не вылезет из своей ширины: сначала
+// уменьшаем кегль (не ниже 78%), и только потом обрезаем многоточием.
+func (c canvas) textFit(s string, x, y, w, h, size float64, weight int, cl col, flags uintptr) {
+	low := size * 0.78
+	for size-0.5 >= low && c.measure(s, size, weight) > w {
+		size -= 0.5
+	}
+	if probe != nil {
+		tw := math.Min(w, c.measure(s, size, weight))
+		tx := x
+		if flags&DT_CENTER != 0 {
+			tx += (w - tw) / 2
+		}
+		probe("text "+s, tx, y+size*0.24, tw, size)
+	}
+	c.text(s, x, y, w, h, size, weight, cl, flags|DT_END_ELLIPSIS)
+}
+
+// probe — в тестах собирает занятые прямоугольники, чтобы ловить наложения.
+var probe func(name string, x, y, w, h float64)
 
 func (c canvas) measure(s string, size float64, weight int) float64 {
 	r := RECT{0, 0, 10000, 1000}

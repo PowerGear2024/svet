@@ -2,12 +2,16 @@ package main
 
 // «Світло · Віджет» — лёгкая версия Свет на рабочем столе.
 // Софт-рендер GDI+ (без GPU — как решили, стабильнее на гибридной графике).
-// Данные берём из слоя Свет. Перерисовка раз в 0.5 с (часы/анимация),
-// загрузка расписания — раз в 5 минут в фоне. Правый клик — настройки.
+// Данные берём из слоя Свет. Кадры — в такт монитору, график — раз в 30 минут
+// в фоне. Правый клик — настройки.
 
 import (
+	"fmt"
+	"math"
 	"os"
 	"runtime"
+	"runtime/debug"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -26,7 +30,8 @@ var (
 	fetching       bool
 	fetchOK        bool
 	fetchFails     int
-	paintSig       uint64
+	lastFetchDay   string
+	autoOn         atomic.Bool // автозагрузка включена (опрос schtasks медленный)
 )
 
 // startupBackground — операции, которые не должны задерживать показ окна
@@ -36,6 +41,7 @@ func startupBackground() {
 	os.Remove(selfExe() + ".old") // хвост прошлого обновления
 	machineID()                   // создать/восстановить локальную метку ПК
 	if autostartEnabled() {       // поправить путь автозапуска, если exe перенесли
+		autoOn.Store(true)
 		autostartSet(true, selfExe())
 	}
 }
@@ -67,13 +73,13 @@ func main() {
 
 	resizeDims()
 	screenW := int(call(pGetSystemMetrics, SM_CXSCREEN))
-	if cfg.X >= 0 && cfg.Y >= 0 {
+	if cfg.hasPos() {
 		winX, winY = cfg.X, cfg.Y
 	} else {
 		winX, winY = screenW-winW-S(18), S(22)
 	}
 	winX, winY = clampPos(winX, winY)
-	if cfg.X >= 0 && cfg.Y >= 0 && (cfg.X != winX || cfg.Y != winY) {
+	if cfg.hasPos() && (cfg.X != winX || cfg.Y != winY) {
 		cfg.X, cfg.Y = winX, winY
 		saveConfig()
 	}
@@ -105,9 +111,7 @@ func main() {
 	renderWindow()
 	call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
 	call(pSetWindowPos, winHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
-	initFrameRate()                // цель — частота монитора (максимум на мощных)
-	call(pTimeBeginPeriod, 1)      // точный таймер для плавных 60+ к/с
-	defer call(pTimeEndPeriod, 1)
+	initFrameRate() // цель — частота монитора (максимум на мощных)
 
 	lastUpd = time.Now()
 	lastAlert = lastUpd
@@ -118,10 +122,9 @@ func main() {
 	go pollAlerts()
 	go checkUpdate(false)
 	go startupBackground()
+	go searchCopiesOnce()
 
-	// Покадровый цикл: сами задаём темп (WinAPI-таймер не умеет <15 мс).
-	// Между кадрами спим в MsgWaitForMultipleObjects — просыпаемся по сообщению
-	// или к следующему кадру, поэтому нет холостой загрузки CPU.
+	// Покадровый цикл: кадр — ожидание обновления экрана — следующий кадр.
 	var msg MSG
 	for {
 		for call(pPeekMessage, uintptr(unsafe.Pointer(&msg)), 0, 0, 0, PM_REMOVE) != 0 {
@@ -131,43 +134,23 @@ func main() {
 			call(pTranslateMessage, uintptr(unsafe.Pointer(&msg)))
 			call(pDispatchMessage, uintptr(unsafe.Pointer(&msg)))
 		}
-		now := time.Now()
-		housekeep(now)
-		if dragging || frameChanged(now) {
-			t0 := time.Now()
-			renderWindow()
-			noteFrameCost(time.Since(t0))
-		}
-		waitMs := frameInterval().Milliseconds() - time.Since(now).Milliseconds()
-		if waitMs < 1 {
-			waitMs = 1
-		}
-		if waitMs > 100 {
-			waitMs = 100
-		}
-		call(pMsgWaitForMult, 0, 0, 0, uintptr(waitMs), QS_ALLINPUT)
+		start := time.Now()
+		housekeep(start)
+		t0 := time.Now()
+		renderWindow()
+		noteFrameCost(time.Since(t0))
+		waitFrame(start)
 	}
 }
 
 // ---------- частота кадров ----------
 
 var (
-	frameTargetMs float64 // базовый интервал по частоте монитора
-	renderEMA     float64 // скользящее среднее времени кадра, мс
+	screenHz  = 60
+	renderEMA float64 // скользящее среднее времени кадра, мс
 )
 
-// initFrameRate: целимся в частоту монитора (максимум на мощных ПК),
-// но не ниже 60 и не выше 144 к/с.
-func initFrameRate() {
-	hz := displayHz()
-	if hz < 60 {
-		hz = 60
-	}
-	if hz > 144 {
-		hz = 144
-	}
-	frameTargetMs = 1000.0 / float64(hz)
-}
+func initFrameRate() { screenHz = displayHz() }
 
 func displayHz() int {
 	hdc := call(pGetDC, 0)
@@ -191,18 +174,29 @@ func noteFrameCost(d time.Duration) {
 	}
 }
 
-// frameInterval: на мощных ПК = частота монитора; на слабых автоматически
-// разрежаем (не планируем кадр чаще, чем реально успеваем его нарисовать),
-// чтобы не грузить систему. Нижняя граница темпа — ~20 к/с.
-func frameInterval() time.Duration {
-	ms := frameTargetMs
-	if renderEMA*1.3 > ms {
-		ms = renderEMA * 1.3
+// frameStep — через сколько обновлений экрана рисовать кадр. Мощный ПК рисует
+// каждое. Если кадр занимает больше четверти времени — реже, но всегда кратно
+// частоте экрана (иначе видны рывки) и не ниже 60 к/с.
+func frameStep(hz int, costMs float64) int {
+	period := 1000 / float64(hz)
+	step := int(math.Ceil(costMs / (0.25 * period)))
+	return max(1, min(step, hz/60))
+}
+
+// waitFrame ждёт обновления экрана вместе с композитором Windows.
+func waitFrame(start time.Time) {
+	n := frameStep(screenHz, renderEMA)
+	for i := 0; i < n; i++ {
+		if call(pDwmFlush) != 0 {
+			break
+		}
 	}
-	if ms > 50 {
-		ms = 50
+	// экран погас или композитор недоступен: DwmFlush вернулся сразу —
+	// досыпаем сами, чтобы не крутить цикл вхолостую
+	want := time.Duration(n) * time.Second / time.Duration(screenHz)
+	if left := want - time.Since(start); left > want/2 {
+		time.Sleep(left)
 	}
-	return time.Duration(ms * float64(time.Millisecond))
 }
 
 func housekeep(now time.Time) {
@@ -233,6 +227,13 @@ func housekeep(now time.Time) {
 	}
 }
 
+func savePos() {
+	mu.Lock()
+	cfg.X, cfg.Y = winX, winY
+	mu.Unlock()
+	saveConfig()
+}
+
 func resizeDims() {
 	w, h := layoutSize(cfg.Layout)
 	winW, winH = S(w), S(h)
@@ -241,8 +242,7 @@ func resizeDims() {
 func resizeWindow() {
 	resizeDims()
 	winX, winY = clampPos(winX, winY) // новый размер не должен уйти за край
-	cfg.X, cfg.Y = winX, winY
-	saveConfig()
+	savePos()
 	renderWindow()
 }
 
@@ -298,26 +298,49 @@ func refresh() {
 		return
 	}
 	fetching = true
-	city := cfg.City
 	mu.Unlock()
-	s, err := fetchSched(city, time.Now())
-	mu.Lock()
-	ok := err == nil && s != nil
-	if ok {
-		sched = s
-		if s.City == "kyiv" || s.City == "dnipro" {
-			scheds[s.City] = s
+	for {
+		mu.Lock()
+		city := cityID(cfg.City)
+		mu.Unlock()
+		now := time.Now()
+		s, err := safeFetch(city, now)
+		mu.Lock()
+		ok := err == nil && s != nil
+		if ok {
+			scheds[city] = s
 		}
+		if city != cityID(cfg.City) { // город сменили, пока грузили, — грузим новый
+			mu.Unlock()
+			continue
+		}
+		fetchOK = ok
+		if ok {
+			sched, fetchFails = s, 0
+		} else {
+			fetchFails++
+		}
+		fetching, lastFetch, lastFetchDay = false, time.Now(), dayKey(now)
+		mu.Unlock()
+		debug.FreeOSMemory() // разбор картинки графика занимает десятки МБ — вернуть сразу
+		return
 	}
-	fetching = false
-	fetchOK = ok
-	if ok {
-		fetchFails = 0
-	} else {
-		fetchFails++
-	}
-	lastFetch = time.Now()
-	mu.Unlock()
+}
+
+// safeFetch — сбой разбора чужих данных не должен ронять виджет.
+func safeFetch(city string, now time.Time) (s *Sched, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			s, err = nil, fmt.Errorf("разбор: %v", r)
+		}
+	}()
+	return fetchSched(city, now)
+}
+
+func fetchFailed() bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return fetchFails > 0
 }
 
 func fetchDue() bool {
@@ -325,6 +348,9 @@ func fetchDue() bool {
 	defer mu.Unlock()
 	if fetching || lastFetch.IsZero() {
 		return false
+	}
+	if fetchOK && lastFetchDay != dayKey(time.Now()) {
+		return true // наступили новые сутки
 	}
 	return time.Since(lastFetch) > fetchWaitLocked()
 }
@@ -351,6 +377,14 @@ func cursorPos() (int, int) {
 
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
+	case WM_TIMER: // только пока открыто меню
+		housekeep(time.Now())
+		renderWindow()
+		return 0
+	case WM_DISPLAYCHANGE: // отключили монитор или сменили частоту
+		initFrameRate()
+		winX, winY = clampPos(winX, winY)
+		return 0
 	case WM_LBUTTONDN:
 		cx, cy := cursorPos()
 		dragging, dragDX, dragDY = true, cx-winX, cy-winY
@@ -359,16 +393,14 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case WM_MOUSEMOVE:
 		if dragging {
 			cx, cy := cursorPos()
-			winX, winY = clampPos(cx-dragDX, cy-dragDY)
-			renderWindow()
+			winX, winY = clampPos(cx-dragDX, cy-dragDY) // нарисует ближайший кадр
 		}
 		return 0
 	case WM_LBUTTONUP:
 		if dragging {
 			dragging = false
 			call(pReleaseCapture)
-			cfg.X, cfg.Y = winX, winY
-			saveConfig()
+			savePos()
 		}
 		return 0
 	case WM_RBUTTONUP:

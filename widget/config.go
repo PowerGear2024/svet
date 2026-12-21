@@ -8,19 +8,21 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 type wconfig struct {
 	City      string `json:"city"`
 	Queue     string `json:"queue"`
-	Layout    int    `json:"layout"` // 1..5 — вид виджета
-	Scale     int    `json:"scale"`  // 1..5 — дизайн шкалы
-	Theme     int    `json:"theme"`     // 1..5 — цвет
-	Opacity   int    `json:"opacity"`   // 40..100 — непрозрачность, %
-	NotifyMin int    `json:"notify"`    // 0=выкл; за сколько минут предупреждать об отключении
+	Layout    int    `json:"layout"`  // 1..5 — вид виджета
+	Scale     int    `json:"scale"`   // 1..5 — дизайн шкалы
+	Theme     int    `json:"theme"`   // 1..5 — цвет
+	Opacity   int    `json:"opacity"` // 40..100 — непрозрачность, %
+	NotifyMin int    `json:"notify"`  // 0=выкл; за сколько минут предупреждать об отключении
 	Autostart bool   `json:"autostart"`
 	X         int    `json:"x"` // <0 — позиция по умолчанию
 	Y         int    `json:"y"`
+	Copies    string `json:"copies_checked,omitempty"` // exe, для которого поиск копий уже был
 }
 
 var cfg = wconfig{City: "uzh", Queue: "5.2", Layout: 1, Scale: 1, Theme: 1, Opacity: 100, NotifyMin: 15, X: -1, Y: -1}
@@ -65,13 +67,25 @@ func loadConfig() {
 	}
 	cfg.Autostart = c.Autostart
 	cfg.X, cfg.Y = c.X, c.Y
+	cfg.Copies = c.Copies
 }
 
+var saveMu sync.Mutex
+
+// hasPos — позицию уже выбирали. Отрицательные координаты законны: монитор слева.
+func (c wconfig) hasPos() bool { return c.X != -1 || c.Y != -1 }
+
 func saveConfig() {
+	saveMu.Lock()
+	defer saveMu.Unlock()
 	p := cfgPath()
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	c := cfgCopy()
 	if data, err := json.MarshalIndent(c, "", "  "); err == nil {
-		os.WriteFile(p, data, 0o644)
+		// через временный файл: сбой посреди записи не должен стереть настройки
+		tmp := p + ".tmp"
+		if os.WriteFile(tmp, data, 0o644) == nil && os.Rename(tmp, p) != nil {
+			os.Remove(tmp)
+		}
 	}
 }

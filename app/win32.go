@@ -71,6 +71,10 @@ var (
 	pRegCloseKey    = advapi32.NewProc("RegCloseKey")
 )
 
+// call: адреса Go-переменных уходят в WinAPI как uintptr. Директива держит их
+// в куче: иначе стек горутины может переехать прямо во время вызова.
+//
+//go:uintptrescapes
 func call(p *lazyProc, a ...uintptr) uintptr {
 	r, _, _ := p.Call(a...)
 	return r

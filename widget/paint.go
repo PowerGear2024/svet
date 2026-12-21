@@ -6,6 +6,7 @@ package main
 import (
 	"math"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -40,7 +41,7 @@ func getSurf(w, h int) *surf {
 }
 
 var (
-	cornerMask []byte
+	cornerMask   []byte
 	maskW, maskH int
 	maskR        float64
 )
@@ -128,10 +129,8 @@ func renderWindow() {
 	if winHwnd == 0 {
 		return
 	}
-	paintSig = paintSignature(clock())
-	cardRadius = layoutRadius(cfgCopy().Layout)
 	s := getSurf(winW, winH)
-	paintSurf(s, drawWidget, px(cardRadius))
+	composeFrame(s, float64(time.Now().UnixNano()%(1e9*86400))/1e9)
 	pt := POINT{int32(winX), int32(winY)}
 	sz := SIZE{int32(winW), int32(winH)}
 	src := POINT{}

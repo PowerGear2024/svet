@@ -6,13 +6,13 @@ import "time"
 // вид виджета (все 5), дизайн шкалы (все 5), автозагрузка, обновление.
 
 const (
-	idRefresh    = 2
-	idAutostart  = 3
-	idUpdate     = 4
-	idCityBase   = 100
-	idQueueBase  = 200
-	idLayoutBase = 300
-	idScaleBase  = 400
+	idRefresh     = 2
+	idAutostart   = 3
+	idUpdate      = 4
+	idCityBase    = 100
+	idQueueBase   = 200
+	idLayoutBase  = 300
+	idScaleBase   = 400
 	idThemeBase   = 500
 	idOpacityBase = 600
 	idNotifyBase  = 700
@@ -70,7 +70,7 @@ func showMenu(hwnd uintptr) {
 	for i, lvl := range opacityLevels {
 		menuItem(op, checkFlag(lvl == cur.Opacity), uintptr(idOpacityBase+i), itoa(lvl)+"%")
 	}
-	menuItem(m, MF_POPUP, op, "Прозрачность")
+	menuItem(m, MF_POPUP, op, "Непрозрачность")
 
 	nf := subMenu()
 	for i, lvl := range notifyLevels {
@@ -79,7 +79,7 @@ func showMenu(hwnd uintptr) {
 	menuItem(m, MF_POPUP, nf, "Уведомление об отключении")
 
 	menuItem(m, MF_SEPARATOR, 0, "")
-	menuItem(m, checkFlag(autostartEnabled()), idAutostart, "Автозагрузка")
+	menuItem(m, checkFlag(autoOn.Load()), idAutostart, "Автозагрузка")
 	menuItem(m, MF_STRING, idRefresh, "Обновить графики")
 	menuItem(m, MF_STRING, idUpdate, "Проверить обновления")
 	menuItem(m, MF_SEPARATOR, 0, "")
@@ -87,7 +87,10 @@ func showMenu(hwnd uintptr) {
 
 	cx, cy := cursorPos()
 	call(pSetForegroundWin, hwnd)
+	// меню крутит свой цикл сообщений: кадры в это время идут от таймера
+	call(pSetTimer, hwnd, 1, 15, 0)
 	call(pTrackPopupMenu, m, TPM_RIGHTBUTTON, uintptr(cx), uintptr(cy), 0, hwnd, 0)
+	call(pKillTimer, hwnd, 1)
 	call(pDestroyMenu, m)
 }
 
@@ -100,11 +103,17 @@ func onCommand(id int) {
 	case id == idUpdate:
 		go checkUpdate(true)
 	case id == idAutostart:
-		autostartSet(!autostartEnabled(), selfExe())
+		go func() { // schtasks отвечает не сразу — окно ждать не должно
+			on := !autoOn.Load()
+			if autostartSet(on, selfExe()) {
+				autoOn.Store(on)
+			}
+		}()
 	case id >= idCityBase && id < idCityBase+len(cityCatalog):
+		city := cityCatalog[id-idCityBase].ID
+		qs := queuesFor(city) // берёт mu сам — только до захвата
 		mu.Lock()
-		cfg.City = cityCatalog[id-idCityBase].ID
-		qs := queuesFor(cfg.City)
+		cfg.City = city
 		ok := false
 		for _, q := range qs {
 			if q == cfg.Queue {
@@ -115,6 +124,8 @@ func onCommand(id int) {
 		if !ok && len(qs) > 0 {
 			cfg.Queue = qs[0]
 		}
+		sched = scheds[cfg.City] // уже загруженный график — сразу, свежий придёт следом
+		fetchOK, fetchFails = false, 0
 		mu.Unlock()
 		saveConfig()
 		go refresh()

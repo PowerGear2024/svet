@@ -407,7 +407,10 @@ func fetchEnergyUA(city string, now time.Time) (*Sched, error) {
 
 // sameQueues — прямой источник и energy-ua.info нумеруют очереди одинаково (1.1–6.2).
 // У Киева группы YASNO другие, их нельзя склеивать с очередями energy-ua.info.
-func sameQueues(city string) bool { return cityID(city) != "kyiv" }
+func sameQueues(city string) bool {
+	id := cityID(city)
+	return id != "kyiv" && id != "dnipro" // у них своя нумерация групп
+}
 
 // directFetch — основной источник города. Нет записи — только energy-ua.info.
 var directFetch = map[string]func(time.Time) (*Sched, error){

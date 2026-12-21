@@ -50,6 +50,10 @@ var (
 	pGetModuleHandle = kernel32.NewProc("GetModuleHandleW")
 )
 
+// call: адреса Go-переменных уходят в WinAPI как uintptr. Директива держит их
+// в куче: иначе стек горутины может переехать прямо во время вызова.
+//
+//go:uintptrescapes
 func call(p *syscall.LazyProc, a ...uintptr) uintptr {
 	r, _, _ := p.Call(a...)
 	return r

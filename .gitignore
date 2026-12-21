@@ -19,6 +19,10 @@
 *.key
 ed25519*
 
+# Сборки и снимки виджета
+/widget/dist/
+/widget/snap/
+
 # Windows / редакторы
 Thumbs.db
 .DS_Store

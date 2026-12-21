@@ -13,13 +13,13 @@ import (
 const toastClass = "SvetWidgetToast"
 
 var (
-	toastHwnd              uintptr
-	toastX, toastY         int
-	toastW, toastH         int
-	toastUntil             time.Time
+	toastHwnd                 uintptr
+	toastX, toastY            int
+	toastW, toastH            int
+	toastUntil                time.Time
 	toastT1, toastT2, toastT3 string
-	notifiedStart         time.Time // за какое отключение уже предупредили
-	toastSurfP            *surf
+	notifiedStart             time.Time // за какое отключение уже предупредили
+	toastSurfP                *surf
 )
 
 const toastLW, toastLH = 320.0, 100.0
