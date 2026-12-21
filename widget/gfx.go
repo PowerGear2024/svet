@@ -182,6 +182,13 @@ func (c canvas) circleA(cx, cy, r float64, cl col, a uint8) {
 	call(pGdipDeleteBrush, b)
 }
 
+// ellipse — заливка эллипса с полуосями rx, ry (для куполов и т.п.).
+func (c canvas) ellipse(cx, cy, rx, ry float64, cl col, a uint8) {
+	b := c.brush(cl, a)
+	call(pGdipFillEllipse, c.g, b, f32(px(cx-rx)), f32(px(cy-ry)), f32(px(2*rx)), f32(px(2*ry)))
+	call(pGdipDeleteBrush, b)
+}
+
 // line — отрезок со скруглёнными торцами.
 func (c canvas) line(x1, y1, x2, y2, width float64, cl col, a uint8) {
 	pts := []pointF{{float32(px(x1)), float32(px(y1))}, {float32(px(x2)), float32(px(y2))}}

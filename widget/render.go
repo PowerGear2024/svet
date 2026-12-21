@@ -87,7 +87,9 @@ func paintSignature(now time.Time) uint64 {
 		}
 	}
 	pulseQ := uint64(4 + 4*math.Sin(float64(now.UnixNano())/1e9*math.Pi))
-	return h ^ pulseQ<<40
+	// тик анимации живого фона: ~12 кадров/с (плавно, но нагрузка умеренная)
+	anim := uint64(now.UnixNano() / 83000000)
+	return h ^ pulseQ<<40 ^ anim<<44
 }
 
 func frameChanged(now time.Time) bool {
@@ -492,6 +494,7 @@ func drawWidget(c canvas) {
 	v := buildView(now)
 	w, h := layoutSize(cfg.Layout)
 	drawCard(c, w, h)
+	drawAmbient(c, w, h, v) // живой фон позади содержимого
 
 	switch cfg.Layout {
 	case 2:
