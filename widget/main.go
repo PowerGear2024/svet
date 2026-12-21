@@ -104,7 +104,7 @@ func main() {
 	renderWindow()
 	call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
 	call(pSetWindowPos, winHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
-	call(pSetTimer, winHwnd, 1, 100, 0) // 10 кадров/с: анимация есть, нагрузка ниже
+	call(pSetTimer, winHwnd, 1, 33, 0) // ~30 кадров/с для плавной анимации
 
 	lastUpd = time.Now()
 	lastAlert = lastUpd

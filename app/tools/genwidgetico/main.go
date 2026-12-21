@@ -22,7 +22,7 @@ const outDir = "../widget"
 
 const (
 	verMajor, verMinor = 1, 1
-	verText            = "1.1.2"
+	verText            = "1.1.3"
 )
 
 var verStrings = [][2]string{

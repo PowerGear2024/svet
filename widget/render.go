@@ -87,8 +87,9 @@ func paintSignature(now time.Time) uint64 {
 		}
 	}
 	pulseQ := uint64(4 + 4*math.Sin(float64(now.UnixNano())/1e9*math.Pi))
-	// тик анимации живого фона: ~12 кадров/с (плавно, но нагрузка умеренная)
-	anim := uint64(now.UnixNano() / 83000000)
+	// тик анимации: мельче интервала таймера (33 мс), чтобы перерисовка шла
+	// каждый кадр — ~30 к/с, плавно и без рывков.
+	anim := uint64(now.UnixNano() / 16000000)
 	return h ^ pulseQ<<40 ^ anim<<44
 }
 
