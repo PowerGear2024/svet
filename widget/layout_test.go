@@ -25,7 +25,7 @@ func longCases() []view {
 			}
 		}
 		out = append(out, view{city: city, queue: "60.1", hasData: true, now: 1300, ivs: iv},
-			view{city: city, queue: "60.1"}, view{city: city, queue: "60.1", failed: true})
+			view{city: city, queue: "60.1"}, view{city: city, queue: "60.1", loading: true}, view{city: city, queue: "60.1", failed: true})
 	}
 	return out
 }

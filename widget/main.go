@@ -24,7 +24,6 @@ var (
 	dragDX, dragDY int
 	lastFetch      time.Time
 	lastUpd        time.Time
-	lastAlert      time.Time
 	lastNotify     time.Time
 	lastCursorTick time.Time
 	fetching       bool
@@ -61,6 +60,14 @@ func main() {
 		}
 		gdipStart()
 		runSnapshot(dir)
+		return
+	}
+	if len(os.Args) > 2 && os.Args[1] == "--import-alert-keys" {
+		msg := "Ключи тревог сохранены и зашифрованы для этой учётной записи Windows."
+		if err := importAlertKeys(os.Args[2]); err != nil {
+			msg = "Не удалось сохранить ключи: " + err.Error()
+		}
+		call(pMessageBox, 0, wptr(msg), wptr("Світло · Віджет"), mbTopmost|mbSetForeground)
 		return
 	}
 	relaunch := len(os.Args) > 1 && os.Args[1] == "--relaunch"
@@ -114,12 +121,10 @@ func main() {
 	initFrameRate() // цель — частота монитора (максимум на мощных)
 
 	lastUpd = time.Now()
-	lastAlert = lastUpd
 	lastFetch = lastUpd
 	// Тяжёлые/сетевые операции — в фоне, чтобы окно появлялось мгновенно
 	// даже на слабых ПК (ничего из этого не задерживает запуск).
 	go refresh()
-	go pollAlerts()
 	go checkUpdate(false)
 	go startupBackground()
 	go searchCopiesOnce()
@@ -211,13 +216,7 @@ func housekeep(now time.Time) {
 	if !toastUntil.IsZero() && now.After(toastUntil) {
 		hideToast()
 	}
-	if takeAlertToast() {
-		showAlertToast()
-	}
-	if time.Since(lastAlert) > 45*time.Second {
-		lastAlert = time.Now()
-		go pollAlerts()
-	}
+	tickAlerts(now)
 	if fetchDue() {
 		go refresh() // проверка графиков каждые 30 минут
 	}
@@ -337,6 +336,13 @@ func safeFetch(city string, now time.Time) (s *Sched, err error) {
 	return fetchSched(city, now)
 }
 
+// fetchPending — ответа сети для этого города ещё не было, ни удачного, ни ошибки.
+func fetchPending() bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return !fetchOK && fetchFails == 0
+}
+
 func fetchFailed() bool {
 	mu.Lock()
 	defer mu.Unlock()
@@ -399,6 +405,9 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case WM_LBUTTONUP:
 		if dragging {
 			dragging = false
+			if cx, cy := cursorPos(); cx-dragDX == cfg.X && cy-dragDY == cfg.Y {
+				alertShow.dismiss(time.Now()) // щелчок без перетаскивания закрывает тревогу
+			}
 			call(pReleaseCapture)
 			savePos()
 		}

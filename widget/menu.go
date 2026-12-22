@@ -83,6 +83,7 @@ func showMenu(hwnd uintptr) {
 	menuItem(m, MF_STRING, idRefresh, "Обновить графики")
 	menuItem(m, MF_STRING, idUpdate, "Проверить обновления")
 	menuItem(m, MF_SEPARATOR, 0, "")
+	menuItem(m, MF_GRAYED, 0, "Тревоги: tryvoha.online (CC BY 4.0)")
 	menuItem(m, MF_STRING, idExit, "Закрыть")
 
 	cx, cy := cursorPos()
@@ -129,7 +130,6 @@ func onCommand(id int) {
 		mu.Unlock()
 		saveConfig()
 		go refresh()
-		warnRegionAlert()
 	case id >= idQueueBase && id < idQueueBase+len(queuesFor(cfgCopy().City)):
 		qs := queuesFor(cfgCopy().City)
 		mu.Lock()
@@ -137,7 +137,6 @@ func onCommand(id int) {
 		mu.Unlock()
 		saveConfig()
 		renderWindow()
-		warnRegionAlert()
 	case id > idLayoutBase && id <= idLayoutBase+5:
 		mu.Lock()
 		cfg.Layout = id - idLayoutBase

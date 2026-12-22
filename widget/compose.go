@@ -8,7 +8,10 @@ package main
 // чёрном и на белом: разница даёт прозрачность каждого канала (в том числе для
 // сглаживания ClearType), и свет огонька проходит ровно там, где виден фон.
 
-import "math"
+import (
+	"math"
+	"time"
+)
 
 // contentKey — всё, от чего зависит неподвижная часть кадра.
 type contentKey struct {
@@ -17,6 +20,7 @@ type contentKey struct {
 	s      *Sched
 	notice string
 	failed bool
+	wait   bool // график ещё грузится
 	w, h   int
 }
 
@@ -51,7 +55,7 @@ func currentKey(w, h int) contentKey {
 	}
 	c := cfgCopy()
 	c.X, c.Y, c.Opacity, c.NotifyMin, c.Copies = 0, 0, 0, 0, ""
-	return contentKey{now.Unix() / 60, c, currentSched(), n, fetchFailed(), w, h}
+	return contentKey{now.Unix() / 60, c, currentSched(), n, fetchFailed(), fetchPending(), w, h}
 }
 
 func rasterize(s *surf, fill byte, draw func(canvas)) []byte {
@@ -68,14 +72,20 @@ func rasterize(s *surf, fill byte, draw func(canvas)) []byte {
 func (l *layers) rebuild(s *surf, key contentKey) {
 	applyTheme()
 	n := key.cfg.Layout
-	l.lw, l.lh = layoutSize(n)
+	w, h := layoutSize(n)
 	cardRadius = layoutRadius(n)
 	v := buildView(clock())
-	l.card = rasterize(s, 0, func(c canvas) { drawCard(c, l.lw, l.lh) })
 	curMark = nowMark{}
-	black := rasterize(s, 0, func(c canvas) { drawContent(c, n, l.lw, l.lh, v) })
-	white := rasterize(s, 255, func(c canvas) { drawContent(c, n, l.lw, l.lh, v) })
+	l.build(s, key, w, h, func(c canvas) { drawCard(c, w, h) }, func(c canvas) { drawContent(c, n, w, h, v) })
 	l.mark, l.glow = curMark, statusColor(v)
+}
+
+// build снимает карточку и содержимое и собирает из них готовую картинку.
+func (l *layers) build(s *surf, key contentKey, w, h float64, card, content func(canvas)) {
+	l.lw, l.lh = w, h
+	l.card = rasterize(s, 0, card)
+	black := rasterize(s, 0, content)
+	white := rasterize(s, 255, content)
 	l.mask = cornerCoverage(s.w, s.h, px(cardRadius))
 	l.trans = white
 	l.base = make([]byte, len(black))
@@ -137,8 +147,16 @@ func (l *layers) blend(s *surf, sp sprite, front bool) {
 	}
 }
 
-// composeFrame собирает кадр для момента t (секунды).
+// composeFrame собирает кадр для момента t (секунды): обычный виджет или окно тревоги.
 func composeFrame(s *surf, t float64) {
+	if now := time.Now(); alertShow.active(now) {
+		alertShow.frame(s, now, func() { composeWidget(s, t) })
+		return
+	}
+	composeWidget(s, t)
+}
+
+func composeWidget(s *surf, t float64) {
 	if key := currentKey(s.w, s.h); !lay.ok || lay.key != key {
 		lay.rebuild(s, key)
 	}

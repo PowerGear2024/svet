@@ -66,6 +66,7 @@ func cfgCopy() wconfig {
 type view struct {
 	city, queue string
 	hasData     bool
+	loading     bool   // первый ответ сети ещё не пришёл
 	failed      bool   // последняя загрузка не удалась
 	nextDay     bool   // событие уже завтра
 	tom         string // строка про завтра для «Большого»
@@ -118,7 +119,7 @@ func buildView(now time.Time) view {
 		v.hasData = listed || sameQueues(c.City)
 		v.ivs, v.maybe = ivs, d.Maybe[q]
 	}
-	v.failed = fetchFailed()
+	v.failed, v.loading = fetchFailed(), fetchPending()
 	v.tom = "Завтра  ·  графика ещё нет"
 	if d := dayFor(sched, now.AddDate(0, 0, 1)); d != nil {
 		if ivs, listed := d.Q[q]; len(ivs) > 0 {
@@ -152,6 +153,9 @@ func statusColor(v view) col {
 
 func statusTitle(v view) string {
 	if !v.hasData {
+		if v.loading {
+			return "Загрузка"
+		}
 		return "Нет данных"
 	}
 	if v.off {
@@ -505,6 +509,8 @@ func bigValue(v view) string {
 	switch {
 	case !v.hasData && v.failed:
 		return "Нет связи"
+	case !v.hasData && v.loading:
+		return "Загружаю…"
 	case !v.hasData:
 		return "Нет графика"
 	case v.hasUntil:
@@ -518,6 +524,8 @@ func nextEventText(v view) string {
 	switch {
 	case !v.hasData && v.failed:
 		return "повторю автоматически"
+	case !v.hasData && v.loading:
+		return "график отключений"
 	case !v.hasData:
 		return "ещё не опубликован"
 	case !v.hasUntil:

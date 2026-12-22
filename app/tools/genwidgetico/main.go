@@ -21,8 +21,8 @@ import (
 const outDir = "../widget"
 
 const (
-	verMajor, verMinor = 1, 2
-	verText            = "1.2.0"
+	verMajor, verMinor = 1, 3
+	verText            = "1.3.0"
 )
 
 var verStrings = [][2]string{
