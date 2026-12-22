@@ -22,8 +22,30 @@ const outDir = "../widget"
 
 const (
 	verMajor, verMinor = 1, 4
-	verText            = "1.4.0"
+	verText            = "1.4.1"
 )
+
+// manifestXML — обычный манифест десктоп-приложения: запуск без прав админа,
+// поддержка Windows 8–11. Делает exe «нормальной» программой в глазах системы и
+// снижает ложные срабатывания антивирусов на неподписанный бинарник. DPI-режим
+// тут не задаём — его ставит setupDPI() на старте (PerMonitorV2).
+const manifestXML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="Svet.Widget" version="` + verText + `.0" processorArchitecture="amd64"/>
+  <description>Світло · Віджет — графіки відключень</description>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security><requestedPrivileges>
+      <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+    </requestedPrivileges></security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/>
+    </application>
+  </compatibility>
+</assembly>`
 
 var verStrings = [][2]string{
 	{"FileDescription", "Світло · Віджет — графіки відключень"},
@@ -103,7 +125,8 @@ func coff(imgs [][]byte) []byte {
 	for i, d := range imgs {
 		rs = append(rs, res{3, uint32(i + 1), 0x0409, d})
 	}
-	rs = append(rs, res{14, 1, 0x0409, grp.Bytes()}, res{16, 1, 0x0419, versionInfo()})
+	rs = append(rs, res{14, 1, 0x0409, grp.Bytes()}, res{16, 1, 0x0409, versionInfo()},
+		res{24, 1, 0x0409, []byte(manifestXML)}) // 24 = RT_MANIFEST
 
 	var types []uint32
 	byType := map[uint32][]res{}

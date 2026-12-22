@@ -88,7 +88,7 @@ func keysText(src string) (string, error) {
 	src = strings.TrimSpace(src)
 	switch {
 	case src == "":
-		return "", errors.New("буфер обмена пуст")
+		return "", errors.New("скопируйте текст ключей")
 	case parseAlertKeys(src) != alertKeys{}:
 		return src, nil
 	case strings.HasPrefix(src, "https://") && !strings.ContainsAny(src, " \r\n"):
@@ -96,12 +96,18 @@ func keysText(src string) (string, error) {
 			src = "https://drive.google.com/uc?export=download&id=" + m[1]
 		}
 		b, err := httpGet(src, "")
-		return string(b), err
+		if err != nil {
+			return "", errors.New("ссылка недоступна")
+		}
+		return string(b), nil
 	case strings.ContainsAny(src, "\r\n"):
-		return "", errors.New("ключей нет")
+		return "", errors.New("в тексте нет ключей")
 	}
 	b, err := os.ReadFile(strings.Trim(src, `"`))
-	return string(b), err
+	if err != nil {
+		return "", errors.New("файл не найден")
+	}
+	return string(b), nil
 }
 
 func importAlertKeys(src string) error {
@@ -111,7 +117,10 @@ func importAlertKeys(src string) error {
 	}
 	k := parseAlertKeys(text)
 	if k == (alertKeys{}) {
-		return errors.New("ключей не найдено")
+		if s := strings.TrimSpace(src); strings.HasPrefix(s, "http") {
+			return errors.New("ссылка закрыта, откройте файл") // приватный доступ → страница входа
+		}
+		return errors.New("в тексте нет ключей")
 	}
 	j, _ := json.Marshal(k)
 	if j, err = dpapi(pProtectData, j); err != nil {
@@ -129,7 +138,7 @@ func keysFromClipboard() {
 	setNotice("Загрузка ключей…")
 	go func() {
 		if err := importAlertKeys(text); err != nil {
-			setNotice("Ключи в буфере не найдены")
+			setNotice("Ключи: " + err.Error())
 			return
 		}
 		setNotice("Ключи сохранены")
