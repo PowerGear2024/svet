@@ -1,9 +1,10 @@
 package main
 
 // Личные ключи API тревог. В код и в exe они не попадают: репозиторий открыт, и
-// спрятать ключ рядом с расшифровщиком нельзя. Владелец один раз импортирует их
-// из текстового файла:
-//   Widget.exe --import-alert-keys "C:\путь\alerts-api-keys.txt"
+// спрятать ключ рядом с расшифровщиком нельзя; по той же причине здесь нет и ссылки
+// на файл с ними. Владелец копирует сами ключи (или открытую ссылку на файл) и выбирает в
+// меню «Ключи тревог из буфера», либо запускает:
+//   Widget.exe --import-alert-keys <файл или ссылка>
 // Дальше они лежат зашифрованными DPAPI — открыть может только эта учётная запись
 // Windows на этом ПК, а расшифровываются в момент запроса.
 
@@ -13,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -77,18 +80,91 @@ func parseAlertKeys(text string) (k alertKeys) {
 	return
 }
 
-func importAlertKeys(file string) error {
-	b, err := os.ReadFile(file)
+var reDriveFile = regexp.MustCompile(`^https://drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:export=download&)?id=)([\w-]{20,})`)
+
+// keysText достаёт текст с ключами: сам текст, ссылка https (в том числе «Поделиться»
+// Google Диска) или путь к файлу.
+func keysText(src string) (string, error) {
+	src = strings.TrimSpace(src)
+	switch {
+	case src == "":
+		return "", errors.New("буфер обмена пуст")
+	case parseAlertKeys(src) != alertKeys{}:
+		return src, nil
+	case strings.HasPrefix(src, "https://") && !strings.ContainsAny(src, " \r\n"):
+		if m := reDriveFile.FindStringSubmatch(src); m != nil {
+			src = "https://drive.google.com/uc?export=download&id=" + m[1]
+		}
+		b, err := httpGet(src, "")
+		return string(b), err
+	case strings.ContainsAny(src, "\r\n"):
+		return "", errors.New("ключей нет")
+	}
+	b, err := os.ReadFile(strings.Trim(src, `"`))
+	return string(b), err
+}
+
+func importAlertKeys(src string) error {
+	text, err := keysText(src)
 	if err != nil {
 		return err
 	}
-	k := parseAlertKeys(string(b))
+	k := parseAlertKeys(text)
 	if k == (alertKeys{}) {
-		return errors.New("в файле не найдено ключей")
+		return errors.New("ключей не найдено")
 	}
 	j, _ := json.Marshal(k)
 	if j, err = dpapi(pProtectData, j); err != nil {
 		return err
 	}
+	if err = os.MkdirAll(filepath.Dir(alertKeysPath()), 0o755); err != nil {
+		return err
+	}
 	return os.WriteFile(alertKeysPath(), j, 0o600)
+}
+
+// keysFromClipboard — пункт меню: скопировали ссылку или сами ключи — и добавили.
+func keysFromClipboard() {
+	text := clipboardText()
+	setNotice("Загрузка ключей…")
+	go func() {
+		if err := importAlertKeys(text); err != nil {
+			setNotice("Ключи в буфере не найдены")
+			return
+		}
+		setNotice("Ключи сохранены")
+		alertMu.Lock()
+		alertNext = time.Time{} // сразу опросить свой источник
+		alertMu.Unlock()
+	}()
+}
+
+var (
+	pOpenClipboard    = user32.NewProc("OpenClipboard")
+	pCloseClipboard   = user32.NewProc("CloseClipboard")
+	pGetClipboardData = user32.NewProc("GetClipboardData")
+	pGlobalLock       = kernel32.NewProc("GlobalLock")
+	pGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
+	pGlobalSize       = kernel32.NewProc("GlobalSize")
+	pRtlMoveMemory    = kernel32.NewProc("RtlMoveMemory")
+)
+
+func clipboardText() string {
+	if call(pOpenClipboard, winHwnd) == 0 {
+		return ""
+	}
+	defer call(pCloseClipboard)
+	h := call(pGetClipboardData, 13 /*CF_UNICODETEXT*/)
+	n := call(pGlobalSize, h) / 2
+	if h == 0 || n == 0 || n > 1<<16 {
+		return ""
+	}
+	p := call(pGlobalLock, h)
+	if p == 0 {
+		return ""
+	}
+	defer call(pGlobalUnlock, h)
+	buf := make([]uint16, n)
+	call(pRtlMoveMemory, uintptr(unsafe.Pointer(&buf[0])), p, n*2)
+	return syscall.UTF16ToString(buf)
 }

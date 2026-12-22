@@ -23,6 +23,8 @@ const (
 	levelNone   = iota
 	levelYellow // угроза дронов
 	levelRed    // тревога
+	levelOutage // не тревога: скоро отключение света
+	levelNews   // не тревога: что нового после обновления
 )
 
 // alertArea — территория с действующей воздушной тревогой.
@@ -36,7 +38,9 @@ type alertEvent struct {
 	level int // levelNone — отбой
 	city  string
 	since time.Time
-	dur   time.Duration // сколько длилась (для отбоя)
+	dur   time.Duration // сколько длилась (отбой) или сколько осталось (отключение)
+	queue string
+	until time.Time // начало отключения
 }
 
 var (
@@ -50,6 +54,7 @@ var (
 	alertQuiet int // сколько ответов подряд «тревоги нет»
 	alertNext  time.Time
 	alertQueue *alertEvent // последнее событие для окна
+	alertFrom  string      // какой источник ответил последним
 )
 
 // oblastKeys — устойчивые куски названия области после foldCity.
@@ -341,11 +346,26 @@ func pollAlerts() {
 			continue
 		}
 		alertMu.Lock()
-		alertAreas, alertSeen = areas, true
+		alertAreas, alertSeen, alertFrom = areas, true, src.name
 		stepAlert(cfgCity(), time.Now(), true)
 		alertMu.Unlock()
 		return
 	}
+}
+
+// alertSourceName — чем виджет пользуется сейчас, для меню.
+func alertSourceName() string {
+	alertMu.Lock()
+	defer alertMu.Unlock()
+	switch alertFrom {
+	case "":
+		return "нет связи"
+	case "tryvoha.online":
+		return "tryvoha.online (CC BY 4.0)" // указание источника — условие лицензии
+	case "alerts.in.ua", "ukrainealarm":
+		return alertFrom + " (мой ключ)"
+	}
+	return alertFrom
 }
 
 func cfgCity() string {
@@ -410,5 +430,8 @@ func tickAlerts(now time.Time) {
 	}
 	if ev != nil {
 		alertShow.start(*ev, now)
+	} else if newsPending && now.After(newsAfter) && !alertShow.active(now) {
+		newsPending = false
+		alertShow.start(alertEvent{level: levelNews}, now)
 	}
 }

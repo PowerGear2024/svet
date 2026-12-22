@@ -1,8 +1,9 @@
 package main
 
-// Окно тревоги: виджет сам плавно превращается в красное предупреждение (или в
-// зелёный отбой), держит его 30 секунд и так же плавно возвращается обратно.
-// Превращение — «волна»: круг расходится от значка.
+// Предупреждения показывает сам виджет: плавно меняет размер и «волной» от значка
+// превращается в карточку — красную (тревога), зелёную (отбой) или янтарную (скоро
+// отключение), держит её 30 секунд и так же плавно возвращается обратно. Так же, на
+// 15 секунд, показывает, что нового после обновления.
 
 import (
 	"math"
@@ -10,14 +11,17 @@ import (
 )
 
 const (
-	alertMorph = 900 * time.Millisecond
+	alertHold            = 30 * time.Second // сколько висит карточка
+	newsHold             = 15 * time.Second
+	alertMorph           = 900 * time.Millisecond
+	alertW, alertH, alrR = 320.0, 104.0, 24.0
+	newsRow              = 20.0 // высота строки «Что нового»
 )
-
-var alertHold = 30 * time.Second // сколько висит окно
 
 const (
 	cAlarm col = 0xE11D2E
 	cClear col = 0x10A66A
+	cSoon  col = 0xC26A08
 )
 
 type alertScreen struct {
@@ -25,10 +29,22 @@ type alertScreen struct {
 	begin, end time.Time // end — начало возврата
 	lay, old   layers    // old — прежнее окно, если событие пришло поверх другого
 	hasOld     bool
-	buf        []byte
+	bufA, bufB []byte
 }
 
 var alertShow alertScreen
+
+// whatsNew — что нового в этой версии: до 4 коротких строк, менять при выпуске.
+var whatsNew = []string{
+	"Тревога вашего города с сиреной",
+	"Предупреждения в самом виджете",
+	"Звук выключается в меню",
+}
+
+var (
+	newsPending bool // только что обновились — показать, что нового
+	newsAfter   time.Time
+)
 
 func (a *alertScreen) active(now time.Time) bool {
 	return !a.begin.IsZero() && now.Before(a.end.Add(alertMorph))
@@ -39,7 +55,10 @@ func (a *alertScreen) start(ev alertEvent, now time.Time) {
 	if a.hasOld {
 		a.old = a.lay
 	}
-	a.ev, a.begin, a.end, a.lay = ev, now, now.Add(alertHold), layers{}
+	a.ev, a.begin, a.end, a.lay = ev, now, now.Add(ev.hold()), layers{}
+	if (ev.level == levelRed || ev.level == levelYellow) && !cfgCopy().Mute {
+		playSiren()
+	}
 }
 
 // dismiss — щелчок по окну: вернуть виджет сразу.
@@ -48,32 +67,52 @@ func (a *alertScreen) dismiss(now time.Time) bool {
 		return false
 	}
 	a.end = now
+	stopSound()
 	return true
 }
 
+func (ev alertEvent) hold() time.Duration {
+	if ev.level == levelNews {
+		return newsHold
+	}
+	return alertHold
+}
+
+func (ev alertEvent) size() (w, h float64) {
+	if ev.level == levelNews {
+		return alertW, 74 + newsRow*float64(len(whatsNew))
+	}
+	return alertW, alertH
+}
+
 func (ev alertEvent) color() col {
-	if ev.level == levelNone {
+	switch ev.level {
+	case levelNone:
 		return cClear
+	case levelOutage:
+		return cSoon
 	}
 	return cAlarm
 }
 
-func (ev alertEvent) texts() (title, hint, sub string) {
+// texts — заголовок и две строки карточки.
+func (ev alertEvent) texts() (title, main, sub string) {
+	city := cityLabel(ev.city)
 	switch ev.level {
 	case levelNone:
-		title, hint = "Отбой тревоги", "Опасность миновала"
+		sub = "Опасность миновала"
 		if m := int(ev.dur.Minutes()); m >= 1 {
 			sub = "Длилась " + durShort(m)
 		}
-	case levelYellow:
-		title, hint = "Угроза дронов", "Пройдите в укрытие"
-	default:
-		title, hint = "Воздушная тревога", "Пройдите в укрытие"
+		return "Отбой тревоги", city, sub
+	case levelOutage:
+		return "Скоро отключение", "в " + ev.until.Format("15:04") + " · через " + durText(ev.dur), city + " · очередь " + ev.queue
 	}
-	if ev.level != levelNone {
-		sub = "С " + ev.since.In(time.Local).Format("15:04")
+	title = "Воздушная тревога"
+	if ev.level == levelYellow {
+		title = "Угроза дронов"
 	}
-	return
+	return title, city + " · с " + ev.since.In(time.Local).Format("15:04"), "Пройдите в укрытие"
 }
 
 func durShort(m int) string {
@@ -87,56 +126,57 @@ func alertCard(c canvas, w, h, r float64, cl col) {
 }
 
 // alertIcon — где стоит значок: из него расходятся волны.
-func alertIcon(layout int, w, h float64) (x, y, r float64) {
-	switch layout {
-	case 3:
-		return 32, h / 2, 15
-	case 4:
-		return w / 2, 66, 30
+func alertIcon() (x, y, r float64) { return 48, alertH/2 - 3, 26 }
+
+func boltPts(cx, cy, r float64) []pointF {
+	raw := [][2]float64{{0.15, -1.0}, {-0.45, 0.15}, {-0.05, 0.15}, {-0.15, 1.0}, {0.45, -0.15}, {0.05, -0.15}}
+	pts := make([]pointF, len(raw))
+	for i, p := range raw {
+		pts[i] = pointF{float32(px(cx + p[0]*r)), float32(px(cy + p[1]*r))}
 	}
-	return 46, h/2 - 4, 25
+	return pts
 }
 
-func drawAlertIcon(c canvas, x, y, r float64, clear bool) {
+func drawNews(c canvas) {
+	c.circleA(48, alertH/2-3, 26, tOn, 40)
+	c.circleA(48, alertH/2-3, 21, tOn, 255)
+	c.polyFill(boltPts(48, alertH/2-3, 14.5), 0xFFFFFF, 255)
+	const tx, tw = 88.0, alertW - 88 - 16
+	c.textFit("Виджет обновлён", tx, 13, tw, 25, 17, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textFit("Версия "+wgtVer+" · что нового", tx, 36, tw, 18, 11.5, fMedium, tOn, DT_LEFT|DT_SINGLELINE)
+	for i, s := range whatsNew {
+		y := 57 + newsRow*float64(i)
+		c.circleA(tx+3, y+9, 2.2, tOn, 255)
+		c.textFit(s, tx+13, y, tw-13, 18, 12, fRegular, cText, DT_LEFT|DT_SINGLELINE)
+	}
+}
+
+func drawAlertContent(c canvas, ev alertEvent) {
+	if ev.level == levelNews {
+		drawNews(c)
+		return
+	}
+	x, y, r := alertIcon()
 	c.circleA(x, y, r, 0xFFFFFF, 40)
 	c.circleA(x, y, r*0.8, 0xFFFFFF, 255)
 	q := r * 0.46
 	p := func(dx, dy float64) pointF { return pointF{float32(px(x + dx)), float32(px(y + dy))} }
-	if clear { // галочка
+	switch ev.level {
+	case levelNone: // галочка
 		c.line(x-q*0.9, y+q*0.05, x-q*0.2, y+q*0.75, r*0.17, cClear, 255)
 		c.line(x-q*0.2, y+q*0.75, x+q*0.95, y-q*0.65, r*0.17, cClear, 255)
-		return
-	}
-	c.polyFill([]pointF{p(0, -q*1.15), p(q*1.2, q*0.9), p(-q*1.2, q*0.9)}, cAlarm, 255)
-	c.line(x, y-q*0.4, x, y+q*0.25, r*0.1, 0xFFFFFF, 255)
-	c.circleA(x, y+q*0.58, r*0.06, 0xFFFFFF, 255)
-}
-
-func drawAlertContent(c canvas, layout int, w, h float64, ev alertEvent) {
-	title, hint, sub := ev.texts()
-	city := cityLabel(ev.city)
-	ix, iy, ir := alertIcon(layout, w, h)
-	drawAlertIcon(c, ix, iy, ir, ev.level == levelNone)
-	const soft col = 0xFFE4E6
-	left, center := uintptr(DT_LEFT|DT_SINGLELINE), uintptr(DT_CENTER|DT_SINGLELINE)
-	switch layout {
-	case 3:
-		c.textFit(title, 58, 8, 178, 24, 16, fBold, cText, left)
-		c.textFit(city, 58, 31, 178, 16, 11, fMedium, soft, left)
-		c.textFit(hint, 244, 11, w-244-20, 18, 11, fSemibold, cText, left)
-		c.textFit(sub, 244, 30, w-244-20, 16, 10.5, fRegular, soft, left)
-	case 4:
-		c.textFit(title, 16, 106, w-32, 32, 22, fBold, cText, center)
-		c.textFit(city, 16, 138, w-32, 22, 14, fSemibold, cText, center)
-		c.textFit(hint, 16, 163, w-32, 20, 12.5, fMedium, soft, center)
-		c.textFit(sub, 16, 184, w-32, 18, 11, fRegular, soft, center)
+	case levelOutage: // молния
+		c.polyFill(boltPts(x, y, r*0.56), cSoon, 255)
 	default:
-		x := 84.0
-		c.textFit(title, x, 24, w-x-14, 28, 19, fBold, cText, left)
-		c.textFit(city, x, 52, w-x-14, 20, 13, fSemibold, cText, left)
-		c.textFit(hint, x, 74, w-x-14, 18, 12, fMedium, soft, left)
-		c.textFit(sub, x, 94, w-x-14, 17, 11, fRegular, soft, left)
+		c.polyFill([]pointF{p(0, -q*1.15), p(q*1.2, q*0.9), p(-q*1.2, q*0.9)}, cAlarm, 255)
+		c.line(x, y-q*0.4, x, y+q*0.25, r*0.1, 0xFFFFFF, 255)
+		c.circleA(x, y+q*0.58, r*0.06, 0xFFFFFF, 255)
 	}
+	title, main, sub := ev.texts()
+	const tx, tw = 88.0, alertW - 88 - 16
+	c.textFit(title, tx, 14, tw, 28, 19, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textFit(main, tx, 42, tw, 20, 13.5, fSemibold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textFit(sub, tx, 64, tw, 18, 12, fMedium, lighten(ev.color(), 0.82), DT_LEFT|DT_SINGLELINE)
 }
 
 func smooth(x float64) float64 {
@@ -144,49 +184,91 @@ func smooth(x float64) float64 {
 	return x * x * (3 - 2*x)
 }
 
-// frame рисует окно тревоги поверх обычного кадра. under собирает обычный виджет.
-func (a *alertScreen) frame(s *surf, now time.Time, under func()) {
-	layout := cfgCopy().Layout
-	key := contentKey{w: s.w, h: s.h, cfg: wconfig{Layout: layout, Scale: cfgCopy().Scale}}
-	if !a.lay.ok || a.lay.key != key {
-		w, h := layoutSize(layout)
-		cardRadius = layoutRadius(layout)
-		a.lay.build(s, key, w, h, func(c canvas) { alertCard(c, w, h, cardRadius, a.ev.color()) },
-			func(c canvas) { drawAlertContent(c, layout, w, h, a.ev) })
-		if a.hasOld && a.old.key != key {
-			a.hasOld = false
+type rectI struct{ x, y, w, h int }
+
+func widgetRect() rectI { return rectI{winX, winY, winW, winH} }
+
+// alertRect — где стоит карточка: тот край виджета, что ближе к краю экрана,
+// остаётся на месте, поэтому у трея она растёт вверх и влево.
+func alertRect(w rectI, cw, ch float64) rectI {
+	cx, cy := w.x+w.w/2, w.y+w.h/2
+	wa := workAreaAt(cx, cy)
+	r := rectI{w.x, w.y, S(cw), S(ch)}
+	if cx > int(wa.Left+wa.Right)/2 {
+		r.x = w.x + w.w - r.w
+	}
+	if cy > int(wa.Top+wa.Bottom)/2 {
+		r.y = w.y + w.h - r.h
+	}
+	r.x = max(int(wa.Left), min(r.x, int(wa.Right)-r.w))
+	r.y = max(int(wa.Top), min(r.y, int(wa.Bottom)-r.h))
+	return r
+}
+
+func resizeBuf(b []byte, n int) []byte {
+	if cap(b) < n {
+		return make([]byte, n)
+	}
+	return b[:n]
+}
+
+// render рисует карточку или момент превращения. wr — место обычного виджета,
+// under собирает его кадр. Возвращает картинку и её место на экране.
+func (a *alertScreen) render(now time.Time, wr rectI, under func(*surf)) (*surf, rectI) {
+	bw, bh := a.ev.size()
+	br := alertRect(wr, bw, bh)
+	if key := (contentKey{w: br.w, h: br.h}); !a.lay.ok || a.lay.key != key {
+		applyTheme()
+		cardRadius = alrR
+		a.lay.glow = 0xFFD7D7
+		card := func(c canvas) { alertCard(c, bw, bh, alrR, a.ev.color()) }
+		if a.ev.level == levelNews { // не тревога — обычная карточка в цветах темы
+			a.lay.glow = tOn
+			card = func(c canvas) { drawCard(c, bw, bh) }
 		}
+		a.lay.build(getSurf(br.w, br.h), key, bw, bh, card, func(c canvas) { drawAlertContent(c, a.ev) })
 	}
 	t := now.Sub(a.begin).Seconds()
-	p := 1.0 // доля окна тревоги
+	p := t / alertMorph.Seconds() // доля карточки
 	back := !now.Before(a.end)
 	if back {
 		p = 1 - float64(now.Sub(a.end))/float64(alertMorph)
-	} else if t < alertMorph.Seconds() {
-		p = t / alertMorph.Seconds()
 	}
 	if p >= 1 {
+		s := getSurf(br.w, br.h)
 		a.paint(s, &a.lay, t, now)
-		return
+		return s, br
 	}
+	from, fl, fr, rad := &surf{w: wr.w, h: wr.h}, &lay, wr, layoutRadius(cfgCopy().Layout)
 	if a.hasOld && !back {
-		a.paint(s, &a.old, t, now)
-	} else {
-		under()
+		fl, fr, rad = &a.old, alertRect(wr, a.old.lw, a.old.lh), alrR
+		if a.old.key != (contentKey{w: fr.w, h: fr.h}) { // сменился масштаб экрана
+			fl, fr, rad = &lay, wr, layoutRadius(cfgCopy().Layout)
+		}
+		from = &surf{w: fr.w, h: fr.h}
 	}
-	from := append(a.buf[:0], s.pix...)
-	a.buf = from
-	a.paint(s, &a.lay, t, now)
-	ix, iy, _ := alertIcon(layout, a.lay.lw, a.lay.lh)
-	morph(s, from, max(0, p), px(ix), px(iy))
+	a.bufA = resizeBuf(a.bufA, fr.w*fr.h*4)
+	from.pix = a.bufA
+	if fl == &lay {
+		under(from)
+	} else {
+		a.paint(from, fl, t, now)
+	}
+	a.bufB = resizeBuf(a.bufB, br.w*br.h*4)
+	to := &surf{w: br.w, h: br.h, pix: a.bufB}
+	a.paint(to, &a.lay, t, now)
+	u := rectI{x: min(fr.x, br.x), y: min(fr.y, br.y)}
+	u.w, u.h = max(fr.x+fr.w, br.x+br.w)-u.x, max(fr.y+fr.h, br.y+br.h)-u.y
+	s := getSurf(u.w, u.h)
+	morph(s, u, piece{from, fl, fr, px(rad)}, piece{to, &a.lay, br, px(alrR)}, max(0, p))
+	return s, u
 }
 
-// paint — окно тревоги с живым фоном и полоской оставшегося времени.
+// paint — карточка с живым фоном и полоской оставшегося времени.
 func (a *alertScreen) paint(s *surf, l *layers, t float64, now time.Time) {
 	copy(s.pix, l.base)
-	ix, iy, ir := alertIcon(l.key.cfg.Layout, l.lw, l.lh)
-	const glow col = 0xFFD7D7
-	l.shade(s, glow, func(x, y float64) float64 { // круги от значка
+	ix, iy, ir := alertIcon()
+	l.shade(s, l.glow, func(x, y float64) float64 { // круги от значка
 		d := math.Hypot(x-ix, y-iy) - ir
 		if d < 0 {
 			return 0
@@ -196,13 +278,9 @@ func (a *alertScreen) paint(s *surf, l *layers, t float64, now time.Time) {
 		return 0.34 * f * f * f * math.Exp(-d/150)
 	})
 	// сколько ещё висит окно
-	if left := a.end.Sub(now).Seconds() / alertHold.Seconds(); left > 0 {
+	if left := a.end.Sub(now).Seconds() / a.ev.hold().Seconds(); left > 0 {
 		x0, x1 := l.lw*0.12, l.lw*0.12+l.lw*0.76*min(1, left)
-		y1 := l.lh - 8.0
-		if l.key.cfg.Layout == 3 {
-			y1 = l.lh - 4
-		}
-		l.shadeRect(s, 0xFFFFFF, x0, y1-2, x1, y1, 0.75)
+		l.shadeRect(s, 0xFFFFFF, x0, l.lh-11, x1, l.lh-9, 0.75)
 	}
 }
 
@@ -238,31 +316,102 @@ func (l *layers) shadePix(s *surf, cl col, x0, y0, x1, y1 int, f func(x, y float
 	}
 }
 
-// morph открывает новый кадр (в s.pix) поверх прежнего from кругом от точки ix, iy.
-func morph(s *surf, from []byte, p, ix, iy float64) {
-	w, h := float64(s.w), float64(s.h)
+// piece — готовый кадр на своём месте экрана.
+type piece struct {
+	s    *surf
+	l    *layers
+	r    rectI
+	corn float64
+}
+
+// at — цвет точки экрана x, y, когда карточка растянута до прямоугольника
+// cx, cy, cw, ch. Надписи стоят на месте и не искажаются, тянется только фон.
+func (p *piece) at(x, y int, cx, cy, cw, ch float64, out *[3]float64) {
+	l := p.l
+	u := max(0, min(p.r.w-1, int((float64(x)+0.5-cx)/cw*float64(p.r.w))))
+	v := max(0, min(p.r.h-1, int((float64(y)+0.5-cy)/ch*float64(p.r.h))))
+	if l.mask[v*p.r.w+u] < 255 {
+		u = p.r.w / 2 // скруглённый угол прежней формы — берём фон той же строки
+	}
+	bg := (v*p.r.w + u) * 4
+	lx, ly := x-p.r.x, y-p.r.y
+	if lx < 0 || ly < 0 || lx >= p.r.w || ly >= p.r.h || l.mask[ly*p.r.w+lx] < 255 {
+		for c := range out {
+			out[c] = float64(l.card[bg+c])
+		}
+		return
+	}
+	i := (ly*p.r.w + lx) * 4
+	for c := range out { // содержимое + фон сквозь него + свет огоньков
+		out[c] = float64(l.black[i+c]) + float64(l.card[bg+c])*float64(l.trans[i+c])/255 + float64(p.s.pix[i+c]) - float64(l.base[i+c])
+	}
+}
+
+// morph — момент превращения a в b: форма плавно меняет размер, а новое
+// содержимое открывается светящимся кругом от значка.
+func morph(s *surf, u rectI, a, b piece, p float64) {
+	e := smooth(p)
+	mix := func(x, y float64) float64 { return x + (y-x)*e }
+	cx, cy := mix(float64(a.r.x), float64(b.r.x)), mix(float64(a.r.y), float64(b.r.y))
+	cw, ch := mix(float64(a.r.w), float64(b.r.w)), mix(float64(a.r.h), float64(b.r.h))
+	rad := min(mix(a.corn, b.corn), cw/2, ch/2)
+	ix, iy, _ := alertIcon()
+	wx, wy := float64(b.r.x)+px(ix), float64(b.r.y)+px(iy)
+	far := math.Hypot(max(wx-cx, cx+cw-wx), max(wy-cy, cy+ch-wy))
 	soft := 16 * px(1) // ширина светящейся кромки
-	far := math.Hypot(max(ix, w-ix), max(iy, h-iy))
-	r := smooth(p)*(far+2*soft) - soft
+	wave := e*(far+2*soft) - soft
+	var ca, cb [3]float64
 	for y := 0; y < s.h; y++ {
+		sy := float64(u.y+y) + 0.5
+		dy := max(cy+rad-sy, sy-(cy+ch-rad), 0)
 		for x := 0; x < s.w; x++ {
 			i := (y*s.w + x) * 4
-			k := smooth((r-math.Hypot(float64(x)+0.5-ix, float64(y)+0.5-iy))/(2*soft) + 0.5)
-			if k >= 1 {
+			sx := float64(u.x+x) + 0.5
+			dx := max(cx+rad-sx, sx-(cx+cw-rad), 0)
+			d := dx + dy
+			if dx > 0 && dy > 0 {
+				d = math.Hypot(dx, dy)
+			}
+			cov := max(0, min(1, rad-d+0.5))
+			if cov == 0 {
+				s.pix[i], s.pix[i+1], s.pix[i+2], s.pix[i+3] = 0, 0, 0, 0
 				continue
 			}
-			if k <= 0 {
-				copy(s.pix[i:i+4], from[i:i+4])
-				continue
+			k := smooth((wave-math.Hypot(sx-wx, sy-wy))/(2*soft) + 0.5)
+			if k < 1 {
+				a.at(u.x+x, u.y+y, cx, cy, cw, ch, &ca)
 			}
-			for c := 0; c < 4; c++ {
-				s.pix[i+c] = byte(float64(from[i+c])*(1-k) + float64(s.pix[i+c])*k + 0.5)
+			if k > 0 {
+				b.at(u.x+x, u.y+y, cx, cy, cw, ch, &cb)
 			}
-			al, edge := float64(s.pix[i+3]), 4*k*(1-k)
-			for c, g := range [3]float64{0.72, 0.84, 1} {
-				v := float64(s.pix[i+c])
-				s.pix[i+c] = byte(max(0, min(al, v+(al*g-v)*0.6*edge)))
+			edge := 0.6 * 4 * k * (1 - k)
+			al := math.Floor(cov*255 + 0.5)
+			for c, g := range [3]float64{0.72 * 255, 0.84 * 255, 255} {
+				v := ca[c]*(1-k) + cb[c]*k
+				v = (v + (g-v)*edge) * cov
+				s.pix[i+c] = byte(max(0, min(al, v+0.5)))
 			}
+			s.pix[i+3] = byte(al)
 		}
 	}
+}
+
+var notifiedStart time.Time // за какое отключение уже предупредили
+
+// checkNotify предупреждает за cfg.NotifyMin минут до ближайшего отключения.
+func checkNotify(now time.Time) {
+	c := cfgCopy()
+	if c.NotifyMin <= 0 || alertShow.active(now) { // тревога важнее: предупредим следом
+		return
+	}
+	v := buildView(now)
+	if !v.hasData || v.off || !v.hasUntil || v.until.Equal(notifiedStart) {
+		return
+	}
+	left := v.until.Sub(now)
+	if left <= 0 || left > time.Duration(c.NotifyMin)*time.Minute {
+		return
+	}
+	notifiedStart = v.until
+	alertShow.start(alertEvent{level: levelOutage, city: cityID(c.City), queue: c.Queue, until: v.until, dur: left}, now)
 }

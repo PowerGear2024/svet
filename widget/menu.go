@@ -9,6 +9,8 @@ const (
 	idRefresh     = 2
 	idAutostart   = 3
 	idUpdate      = 4
+	idSound       = 5
+	idKeys        = 6
 	idCityBase    = 100
 	idQueueBase   = 200
 	idLayoutBase  = 300
@@ -79,11 +81,13 @@ func showMenu(hwnd uintptr) {
 	menuItem(m, MF_POPUP, nf, "Уведомление об отключении")
 
 	menuItem(m, MF_SEPARATOR, 0, "")
+	menuItem(m, checkFlag(!cur.Mute), idSound, "Звук тревоги")
 	menuItem(m, checkFlag(autoOn.Load()), idAutostart, "Автозагрузка")
 	menuItem(m, MF_STRING, idRefresh, "Обновить графики")
 	menuItem(m, MF_STRING, idUpdate, "Проверить обновления")
 	menuItem(m, MF_SEPARATOR, 0, "")
-	menuItem(m, MF_GRAYED, 0, "Тревоги: tryvoha.online (CC BY 4.0)")
+	menuItem(m, MF_STRING, idKeys, "Ключи тревог из буфера")
+	menuItem(m, MF_GRAYED, 0, "Тревоги: "+alertSourceName())
 	menuItem(m, MF_STRING, idExit, "Закрыть")
 
 	cx, cy := cursorPos()
@@ -103,6 +107,17 @@ func onCommand(id int) {
 		go refresh()
 	case id == idUpdate:
 		go checkUpdate(true)
+	case id == idKeys:
+		keysFromClipboard()
+	case id == idSound:
+		mu.Lock()
+		cfg.Mute = !cfg.Mute
+		on := !cfg.Mute
+		mu.Unlock()
+		saveConfig()
+		if stopSound(); on {
+			playSiren() // сразу слышно, как звучит
+		}
 	case id == idAutostart:
 		go func() { // schtasks отвечает не сразу — окно ждать не должно
 			on := !autoOn.Load()

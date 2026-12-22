@@ -79,43 +79,6 @@ func cornerCoverage(w, h int, r float64) []byte {
 	return m
 }
 
-// paintSurf рисует содержимое, затем скругляет углы и предумножает альфу.
-func paintSurf(s *surf, draw func(canvas), radius float64) {
-	clear(s.pix)
-	c := newCanvas(s.dc)
-	draw(c)
-	c.done()
-	call(pGdiFlush)
-	mask := cornerCoverage(s.w, s.h, radius)
-	for i := 3; i < len(s.pix); i += 4 {
-		s.pix[i] = 255
-	}
-	ri := int(math.Ceil(radius))
-	if ri < 1 {
-		return
-	}
-	for y := 0; y < s.h; y++ {
-		if y >= ri && y < s.h-ri {
-			continue
-		}
-		for x := 0; x < s.w; x++ {
-			if x >= ri && x < s.w-ri {
-				continue
-			}
-			i := y*s.w + x
-			cov := mask[i]
-			if cov == 255 {
-				continue
-			}
-			p := i * 4
-			s.pix[p+0] = byte(int(s.pix[p+0]) * int(cov) / 255)
-			s.pix[p+1] = byte(int(s.pix[p+1]) * int(cov) / 255)
-			s.pix[p+2] = byte(int(s.pix[p+2]) * int(cov) / 255)
-			s.pix[p+3] = cov
-		}
-	}
-}
-
 // ---------- окно ----------
 
 var (
@@ -129,10 +92,17 @@ func renderWindow() {
 	if winHwnd == 0 {
 		return
 	}
-	s := getSurf(winW, winH)
-	composeFrame(s, float64(time.Now().UnixNano()%(1e9*86400))/1e9)
-	pt := POINT{int32(winX), int32(winY)}
-	sz := SIZE{int32(winW), int32(winH)}
+	now, r := time.Now(), widgetRect()
+	t := float64(now.UnixNano()%(1e9*86400)) / 1e9
+	var s *surf
+	if alertShow.active(now) {
+		s, r = alertShow.render(now, r, func(s *surf) { composeFrame(s, t) })
+	} else {
+		s = getSurf(r.w, r.h)
+		composeFrame(s, t)
+	}
+	pt := POINT{int32(r.x), int32(r.y)}
+	sz := SIZE{int32(r.w), int32(r.h)}
 	src := POINT{}
 	a := byte(255)
 	op := cfgCopy().Opacity

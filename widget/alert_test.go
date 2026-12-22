@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,8 @@ func TestAlertCoversOnlyChosenCity(t *testing.T) {
 		}
 	}
 }
+
+func init() { cfg.Mute = true } // тесты молчат
 
 func resetAlerts(t *testing.T) {
 	clear := func() {
@@ -113,6 +116,16 @@ func TestAlertKeysSealed(t *testing.T) {
 	if k.UaAlarm != ua || k.AlertsInUa != in {
 		t.Fatal("ключи не найдены в файле")
 	}
+	t.Setenv("APPDATA", t.TempDir())
+	if importAlertKeys("Authorization: "+ua+"\r\nBearer "+in) != nil || loadAlertKeys() != k {
+		t.Fatal("ключи не сохранились")
+	}
+	if b, _ := os.ReadFile(alertKeysPath()); strings.Contains(string(b), in) || strings.Contains(string(b), ua) {
+		t.Fatal("на диске лежит открытый ключ")
+	}
+	if importAlertKeys("просто текст\nбез ключей") == nil || importAlertKeys("") == nil {
+		t.Fatal("мусор принят за ключи")
+	}
 	enc, err := dpapi(pProtectData, []byte(in))
 	if err != nil || strings.Contains(string(enc), in) {
 		t.Fatal("не зашифровано", err)
@@ -126,35 +139,31 @@ func alertCases() []alertEvent {
 	now := time.Now()
 	var out []alertEvent
 	for _, c := range cityCatalog {
-		out = append(out, alertEvent{levelRed, c.ID, now, 0}, alertEvent{levelYellow, c.ID, now, 0},
-			alertEvent{levelNone, c.ID, now, 23*time.Hour + 59*time.Minute})
+		out = append(out, alertEvent{level: levelRed, city: c.ID, since: now}, alertEvent{level: levelYellow, city: c.ID, since: now},
+			alertEvent{level: levelNone, city: c.ID, dur: 23*time.Hour + 59*time.Minute},
+			alertEvent{level: levelOutage, city: c.ID, queue: "60.1", until: now, dur: 59 * time.Minute})
 	}
 	return out
 }
 
-func TestAlertScreenDoesNotOverlap(t *testing.T) {
+func TestAlertCardDoesNotOverlap(t *testing.T) {
 	gdipStart()
 	defer func(s float64) { probe, scale = nil, s; fonts = map[string]uintptr{} }(scale)
-	for _, sc := range []float64{1, 1.5} {
+	for _, sc := range []float64{1, 1.25, 1.5, 2} {
 		scale, fonts = sc, map[string]uintptr{}
-		for layout := 1; layout <= 5; layout++ {
-			w, h := layoutSize(layout)
-			ix, iy, ir := alertIcon(layout, w, h)
-			for _, ev := range alertCases() {
-				bs := []box{{"icon", ix - ir, iy - ir, 2 * ir, 2 * ir}, {"bar", w * 0.12, h - 10, w * 0.76, 2}}
-				if layout == 3 {
-					bs[1].y = h - 6
+		ix, iy, ir := alertIcon()
+		for _, ev := range append(alertCases(), alertEvent{level: levelNews}) {
+			w, h := ev.size()
+			bs := []box{{"icon", ix - ir, iy - ir, 2 * ir, 2 * ir}, {"bar", w * 0.12, h - 11, w * 0.76, 2}}
+			probe = func(n string, x, y, w, h float64) { bs = append(bs, box{n, x, y, w, h}) }
+			rasterize(getSurf(S(w), S(h)), 0, func(c canvas) { drawAlertContent(c, ev) })
+			for i, a := range bs {
+				if a.x < 4 || a.y < 3 || a.x+a.w > w-4 || a.y+a.h > h-3 {
+					t.Fatalf("%+v за краем", a)
 				}
-				probe = func(n string, x, y, w, h float64) { bs = append(bs, box{n, x, y, w, h}) }
-				rasterize(getSurf(S(w), S(h)), 0, func(c canvas) { drawAlertContent(c, layout, w, h, ev) })
-				for i, a := range bs {
-					if a.x < 4 || a.y < 3 || a.x+a.w > w-4 || a.y+a.h > h-3 {
-						t.Fatalf("вид %d: %+v за краем", layout, a)
-					}
-					for _, b := range bs[i+1:] {
-						if math.Min(a.x+a.w, b.x+b.w)-math.Max(a.x, b.x) > 0.5 && math.Min(a.y+a.h, b.y+b.h)-math.Max(a.y, b.y) > 0.5 {
-							t.Fatalf("вид %d: %q × %q", layout, a.name, b.name)
-						}
+				for _, b := range bs[i+1:] {
+					if math.Min(a.x+a.w, b.x+b.w)-math.Max(a.x, b.x) > 0.5 && math.Min(a.y+a.h, b.y+b.h)-math.Max(a.y, b.y) > 0.5 {
+						t.Fatalf("%q × %q", a.name, b.name)
 					}
 				}
 			}
@@ -162,60 +171,139 @@ func TestAlertScreenDoesNotOverlap(t *testing.T) {
 	}
 }
 
-// Превращение начинается ровно с обычного виджета и заканчивается окном тревоги,
-// а цвет нигде не превышает прозрачность (иначе Windows рисует мусор).
+func setLayout(n, x, y int) rectI {
+	cfg.Layout = n
+	w, h := layoutSize(n)
+	return rectI{x, y, S(w), S(h)}
+}
+
+// Превращение начинается и заканчивается ровно обычным виджетом на его месте,
+// карточка не выходит за экран, а цвет не превышает прозрачность.
 func TestAlertMorph(t *testing.T) {
 	resetAlerts(t)
 	gdipStart()
-	w, h := layoutSize(cfg.Layout)
-	s := getSurf(S(w), S(h))
-	t0 := time.Now()
-	alertShow = alertScreen{}
-	alertShow.start(alertEvent{level: levelRed, city: "uzh", since: t0}, t0)
-	under := func() { composeWidget(s, 1) }
-	under()
-	base := append([]byte(nil), s.pix...)
-	worst := 0
-	alertShow.frame(s, t0, under)
-	for i := range base {
-		worst = max(worst, int(math.Abs(float64(base[i])-float64(s.pix[i]))))
-	}
-	if worst > 2 {
-		t.Errorf("скачок в начале на %d", worst)
-	}
-	for ms := 0; ms <= 31000; ms += 150 {
-		if ms > 2000 && ms < 29000 {
-			continue
-		}
-		alertShow.frame(s, t0.Add(time.Duration(ms)*time.Millisecond), under)
-		for i := 0; i < len(s.pix); i += 4 {
-			if a := s.pix[i+3]; s.pix[i] > a || s.pix[i+1] > a || s.pix[i+2] > a {
-				t.Fatalf("%d мс: цвет ярче прозрачности", ms)
+	defer func(c wconfig) { cfg = c }(cfg)
+	wa := workArea()
+	for layout := 1; layout <= 5; layout++ {
+		wr := setLayout(layout, 0, 0)
+		for _, pos := range [][2]int{{int(wa.Left), int(wa.Top)}, {int(wa.Right) - wr.w, int(wa.Bottom) - wr.h}} {
+			wr.x, wr.y = pos[0], pos[1]
+			base := &surf{w: wr.w, h: wr.h, pix: make([]byte, wr.w*wr.h*4)}
+			composeFrame(base, 1)
+			t0 := time.Now()
+			alertShow = alertScreen{}
+			alertShow.start(alertEvent{level: levelRed, city: "uzh", since: t0}, t0)
+			for ms := 0; ms <= 30900; ms += 100 {
+				if ms > 1200 && ms < 29800 {
+					continue
+				}
+				s, r := alertShow.render(t0.Add(time.Duration(ms)*time.Millisecond), wr, func(s *surf) { composeFrame(s, 1) })
+				if r.x < int(wa.Left) || r.y < int(wa.Top) || r.x+r.w > int(wa.Right) || r.y+r.h > int(wa.Bottom) {
+					t.Fatalf("вид %d: карточка за экраном %+v", layout, r)
+				}
+				for i := 0; i < len(s.pix); i += 4 {
+					if a := s.pix[i+3]; s.pix[i] > a || s.pix[i+1] > a || s.pix[i+2] > a {
+						t.Fatalf("вид %d, %d мс: цвет ярче прозрачности", layout, ms)
+					}
+				}
+				if ms != 0 && ms != 30900 {
+					continue
+				}
+				bad := 0
+				for y := 0; y < wr.h; y++ {
+					for x := 0; x < wr.w; x++ {
+						i, j := (y*wr.w+x)*4, ((y+wr.y-r.y)*r.w+x+wr.x-r.x)*4
+						for c := 0; c < 4 && base.pix[i+3] == 255; c++ { // края скруглений сглаживаются чуть иначе
+							if math.Abs(float64(base.pix[i+c])-float64(s.pix[j+c])) > 24 {
+								bad++
+							}
+						}
+					}
+				}
+				if bad > 0 {
+					t.Errorf("вид %d, %d мс: скачок, отличий %d", layout, ms, bad)
+				}
 			}
 		}
 	}
-	if alertShow.active(t0.Add(alertHold + alertMorph)) {
+	if alertShow.active(alertShow.end.Add(alertMorph)) {
 		t.Error("окно не вернулось")
+	}
+}
+
+func TestNewsShownOnceAfterUpdate(t *testing.T) {
+	resetAlerts(t)
+	defer func(c wconfig) { cfg, newsPending = c, false }(cfg)
+	t.Setenv("APPDATA", t.TempDir())
+	loadConfig()
+	if newsPending {
+		t.Fatal("первая установка — не обновление")
+	}
+	cfg.SeenVer = "1.3.0"
+	saveConfig()
+	loadConfig()
+	if !newsPending || cfg.SeenVer != wgtVer {
+		t.Fatal("после обновления не рассказали, что нового")
+	}
+	alertCity = cfgCity()
+	now := time.Now().Add(time.Minute)
+	alertNext = now.Add(time.Hour)
+	tickAlerts(now)
+	if alertShow.ev.level != levelNews || alertShow.end.Sub(alertShow.begin) != newsHold {
+		t.Fatal("карточка не показана")
+	}
+	// тревога важнее новостей и плавно их сменяет
+	alertShow.start(alertEvent{level: levelRed, city: "uzh"}, now.Add(3*time.Second))
+	saveConfig()
+	loadConfig()
+	if newsPending {
+		t.Fatal("рассказали дважды")
+	}
+	gdipStart()
+	for _, s := range whatsNew {
+		c := newCanvas(getSurf(100, 100).dc)
+		if w := c.measure(s, 12, fRegular); w > alertW-88-16-13 {
+			t.Errorf("строка не помещается: %q", s)
+		}
+		c.done()
+	}
+}
+
+func TestOutageNoticeWaitsForAlert(t *testing.T) {
+	resetAlerts(t)
+	now := time.Date(2026, 12, 22, 19, 45, 0, 0, time.Local)
+	withState(t, "kharkiv", "4.2", &Sched{City: "kharkiv", Today: &Day{Date: dayKey(now), Q: map[string][]Interval{"4.2": {{1200, 1320}}}}})
+	cfg.NotifyMin, notifiedStart = 30, time.Time{}
+	alertShow.start(alertEvent{level: levelRed, city: "kharkiv"}, now)
+	checkNotify(now)
+	if alertShow.ev.level != levelRed {
+		t.Fatal("предупреждение перебило тревогу")
+	}
+	later := now.Add(alertHold + alertMorph + time.Second)
+	checkNotify(later)
+	if alertShow.ev.level != levelOutage || !alertShow.active(later) {
+		t.Fatal("предупреждение об отключении потерялось")
+	}
+	was := alertShow.begin
+	checkNotify(later.Add(time.Minute))
+	if alertShow.begin != was {
+		t.Fatal("предупредили дважды")
 	}
 }
 
 func BenchmarkAlert(b *testing.B) {
 	gdipStart()
 	setupDPI()
-	defer func() { alertShow = alertScreen{} }()
-	w, h := layoutSize(4) // самый большой вид
-	cfg.Layout = 4
-	s := getSurf(S(w), S(h))
-	{
-		for _, at := range []time.Duration{alertMorph / 2, 5 * time.Second} {
-			b.Run(at.String(), func(b *testing.B) {
-				t0 := time.Now()
-				alertShow = alertScreen{}
-				alertShow.start(alertEvent{level: levelRed, city: "uzh", since: t0}, t0)
-				for i := 0; i < b.N; i++ {
-					alertShow.frame(s, t0.Add(at), func() { composeWidget(s, 1) })
-				}
-			})
-		}
+	defer func(c wconfig) { alertShow, cfg = alertScreen{}, c }(cfg)
+	wr := setLayout(4, 100, 100) // самый большой вид
+	for _, at := range []time.Duration{alertMorph / 2, 5 * time.Second} {
+		b.Run(at.String(), func(b *testing.B) {
+			t0 := time.Now()
+			alertShow = alertScreen{}
+			alertShow.start(alertEvent{level: levelRed, city: "uzh", since: t0}, t0)
+			for i := 0; i < b.N; i++ {
+				alertShow.render(t0.Add(at), wr, func(s *surf) { composeFrame(s, 1) })
+			}
+		})
 	}
 }

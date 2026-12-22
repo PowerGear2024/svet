@@ -8,10 +8,7 @@ package main
 // чёрном и на белом: разница даёт прозрачность каждого канала (в том числе для
 // сглаживания ClearType), и свет огонька проходит ровно там, где виден фон.
 
-import (
-	"math"
-	"time"
-)
+import "math"
 
 // contentKey — всё, от чего зависит неподвижная часть кадра.
 type contentKey struct {
@@ -29,6 +26,7 @@ type layers struct {
 	ok     bool
 	base   []byte // готовая картинка без огоньков (предумноженная, углы скруглены)
 	card   []byte // одна карточка, без содержимого
+	black  []byte // содержимое на чёрном
 	trans  []byte // прозрачность содержимого по каналам
 	mask   []byte // скругление углов
 	lw, lh float64
@@ -82,12 +80,15 @@ func (l *layers) rebuild(s *surf, key contentKey) {
 
 // build снимает карточку и содержимое и собирает из них готовую картинку.
 func (l *layers) build(s *surf, key contentKey, w, h float64, card, content func(canvas)) {
+	if s.dc == 0 {
+		s = getSurf(s.w, s.h) // рисовать надписи можно только на поверхности GDI
+	}
 	l.lw, l.lh = w, h
 	l.card = rasterize(s, 0, card)
 	black := rasterize(s, 0, content)
 	white := rasterize(s, 255, content)
 	l.mask = cornerCoverage(s.w, s.h, px(cardRadius))
-	l.trans = white
+	l.black, l.trans = black, white
 	l.base = make([]byte, len(black))
 	for i := 0; i < len(black); i += 4 {
 		cov := int(l.mask[i/4])
@@ -147,16 +148,8 @@ func (l *layers) blend(s *surf, sp sprite, front bool) {
 	}
 }
 
-// composeFrame собирает кадр для момента t (секунды): обычный виджет или окно тревоги.
+// composeFrame собирает кадр для момента t (секунды).
 func composeFrame(s *surf, t float64) {
-	if now := time.Now(); alertShow.active(now) {
-		alertShow.frame(s, now, func() { composeWidget(s, t) })
-		return
-	}
-	composeWidget(s, t)
-}
-
-func composeWidget(s *surf, t float64) {
 	if key := currentKey(s.w, s.h); !lay.ok || lay.key != key {
 		lay.rebuild(s, key)
 	}

@@ -77,6 +77,10 @@ func main() {
 
 	gdipStart()
 	loadConfig()
+	newsAfter = time.Now().Add(4 * time.Second)
+	if newsPending {
+		saveConfig() // рассказываем один раз, даже если виджет сразу закроют
+	}
 
 	resizeDims()
 	screenW := int(call(pGetSystemMetrics, SM_CXSCREEN))
@@ -114,7 +118,6 @@ func main() {
 		return
 	}
 
-	createToast(hinst)
 	renderWindow()
 	call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
 	call(pSetWindowPos, winHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
@@ -212,9 +215,6 @@ func housekeep(now time.Time) {
 	if now.Sub(lastNotify) >= time.Second {
 		lastNotify = now
 		checkNotify(now)
-	}
-	if !toastUntil.IsZero() && now.After(toastUntil) {
-		hideToast()
 	}
 	tickAlerts(now)
 	if fetchDue() {
