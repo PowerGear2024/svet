@@ -40,7 +40,13 @@ func longCases() []view {
 // Ни одна надпись не заходит на другую, на шкалу, на плашку и за край карточки.
 func TestLayoutsDoNotOverlap(t *testing.T) {
 	gdipStart()
-	defer func(s float64) { probe, scale, cfg.PanelStyle = nil, s, 0; fonts = map[string]uintptr{} }(scale)
+	defer func(s float64) {
+		probe, scale, cfg.Theme, cfg.PanelStyle = nil, s, 1, 0
+		fonts = map[string]uintptr{}
+		applyTheme()
+	}(scale)
+	cfg.Theme = 1
+	applyTheme()
 	for _, sc := range []float64{1, 1.25, 1.5, 2} {
 		scale, fonts = sc, map[string]uintptr{}
 		for layout := 1; layout <= 6; layout++ {
@@ -93,6 +99,71 @@ func TestLayoutsDoNotOverlap(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestNewThemeLayoutsDoNotOverlap(t *testing.T) {
+	gdipStart()
+	defer func(s float64) {
+		probe, scale, cfg.Theme, cfg.PanelStyle = nil, s, 1, 0
+		fonts = map[string]uintptr{}
+		applyTheme()
+	}(scale)
+	if !tekturOK {
+		t.Fatal("Tektur не загрузился")
+	}
+	cases := longCases()
+	if len(cases) > 24 {
+		cases = cases[:24]
+	}
+	for _, theme := range []int{6, 7, 8, 9} {
+		cfg.Theme = theme
+		applyTheme()
+		for _, sc := range []float64{1, 1.5} {
+			scale, fonts = sc, map[string]uintptr{}
+			for layout := 1; layout <= 6; layout++ {
+				w, h := layoutSize(layout)
+				for _, v := range cases {
+					var bs []box
+					probe = func(n string, x, y, w, h float64) { bs = append(bs, box{n, x, y, w, h}) }
+					rasterize(getSurf(S(w), S(h)), 0, func(c canvas) { drawContent(c, layout, w, h, v) })
+					for i, a := range bs {
+						if a.x < 4 || a.y < 3 || a.x+a.w > w-4 || a.y+a.h > h-3 {
+							t.Errorf("тема %d вид %d x%.2f: %q за краем %+v", theme, layout, sc, a.name, a)
+						}
+						for _, b := range bs[i+1:] {
+							if cardContains(a, b) || cardContains(b, a) {
+								continue
+							}
+							ox := math.Min(a.x+a.w, b.x+b.w) - math.Max(a.x, b.x)
+							oy := math.Min(a.y+a.h, b.y+b.h) - math.Max(a.y, b.y)
+							if ox > 0.5 && oy > 0.5 {
+								t.Errorf("тема %d вид %d x%.2f: %q × %q (%.1f×%.1f)", theme, layout, sc, a.name, b.name, ox, oy)
+							}
+						}
+					}
+					if t.Failed() {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestDisplayFontHasClockGlyphs(t *testing.T) {
+	gdipStart()
+	setupDPI()
+	if !tekturOK {
+		t.Fatal("Tektur не загрузился")
+	}
+	s := getSurf(200, 80)
+	c := newCanvas(s.dc)
+	for _, sample := range []string{"08:14", "01:46", "1 ч 46 мин", "-1°C"} {
+		if w := c.measureFace("Tektur", sample, 28, fBold); w < 8 {
+			t.Fatalf("нет глифов Tektur для %q, ширина %.1f", sample, w)
+		}
+	}
+	c.done()
 }
 
 func cardContains(card, inner box) bool {

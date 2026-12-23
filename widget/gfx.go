@@ -77,6 +77,7 @@ func gdipStart() {
 	in := input{Version: 1}
 	var token uintptr
 	call(pGdiplusStartup, uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&in)), 0)
+	loadDisplayFonts()
 }
 
 // col — цвет 0xRRGGBB.
@@ -282,9 +283,13 @@ func (c canvas) rect(x, y, w, h float64) RECT {
 }
 
 func (c canvas) text(s string, x, y, w, h, size float64, weight int, cl col, flags uintptr) {
+	c.textFace(uiFace, s, x, y, w, h, size, weight, cl, flags)
+}
+
+func (c canvas) textFace(face, s string, x, y, w, h, size float64, weight int, cl col, flags uintptr) {
 	call(pGdipFlush, c.g, 1)
 	r := c.rect(x, y, w, h)
-	call(pSelectObject, c.dc, font(uiFace, size, weight))
+	call(pSelectObject, c.dc, font(face, size, weight))
 	call(pSetTextColor, c.dc, cl.ref())
 	call(pDrawText, c.dc, wptr(s), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|DT_NOPREFIX)
 }
@@ -292,29 +297,46 @@ func (c canvas) text(s string, x, y, w, h, size float64, weight int, cl col, fla
 // textFit — строка, которая гарантированно не вылезет из своей ширины: сначала
 // уменьшаем кегль (не ниже 78%), и только потом обрезаем многоточием.
 func (c canvas) textFit(s string, x, y, w, h, size float64, weight int, cl col, flags uintptr) {
+	c.textFitFace(uiFace, s, x, y, w, h, size, weight, cl, flags)
+}
+
+// textDisplay — крупные цифры и часы. В теме «Техно» это Tektur, иначе Segoe UI.
+func (c canvas) textDisplay(s string, x, y, w, h, size float64, weight int, cl col, flags uintptr) {
+	c.textFitFace(displayFace(), s, x, y, w, h, size, weight, cl, flags)
+}
+
+func (c canvas) textFitFace(face, s string, x, y, w, h, size float64, weight int, cl col, flags uintptr) {
 	low := size * 0.78
-	for size-0.5 >= low && c.measure(s, size, weight) > w {
+	for size-0.5 >= low && c.measureFace(face, s, size, weight) > w {
 		size -= 0.5
 	}
 	if probe != nil {
-		tw := math.Min(w, c.measure(s, size, weight))
+		tw := math.Min(w, c.measureFace(face, s, size, weight))
 		tx := x
 		if flags&DT_CENTER != 0 {
 			tx += (w - tw) / 2
 		}
 		probe("text "+s, tx, y+size*0.24, tw, size)
 	}
-	c.text(s, x, y, w, h, size, weight, cl, flags|DT_END_ELLIPSIS)
+	c.textFace(face, s, x, y, w, h, size, weight, cl, flags|DT_END_ELLIPSIS)
 }
 
 // probe — в тестах собирает занятые прямоугольники, чтобы ловить наложения.
 var probe func(name string, x, y, w, h float64)
 
 func (c canvas) measure(s string, size float64, weight int) float64 {
+	return c.measureFace(uiFace, s, size, weight)
+}
+
+func (c canvas) measureFace(face, s string, size float64, weight int) float64 {
 	r := RECT{0, 0, 10000, 1000}
-	call(pSelectObject, c.dc, font(uiFace, size, weight))
+	call(pSelectObject, c.dc, font(face, size, weight))
 	call(pDrawText, c.dc, wptr(s), ^uintptr(0), uintptr(unsafe.Pointer(&r)), DT_SINGLELINE|DT_NOPREFIX|DT_CALCRECT)
 	return float64(r.Right-r.Left) / scale
+}
+
+func (c canvas) measureDisplay(s string, size float64, weight int) float64 {
+	return c.measureFace(displayFace(), s, size, weight)
 }
 
 func (c canvas) clip(x, y, w, h float64) {
