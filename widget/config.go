@@ -26,6 +26,7 @@ type wconfig struct {
 	Accent    uint32 `json:"accent,omitempty"`         // кастомный цвет (0 = пресет Theme)
 	Font      string `json:"font,omitempty"`           // шрифт интерфейса (пусто = Segoe UI)
 	SeenVer   string `json:"seen_version,omitempty"`   // о какой версии уже рассказали
+	SeenNote  string `json:"seen_note,omitempty"`      // текст «что нового» из релиз-заметок
 	Copies    string `json:"copies_checked,omitempty"` // exe, для которого поиск копий уже был
 }
 
@@ -78,6 +79,8 @@ func loadConfig() {
 	}
 	newsPending = c.SeenVer != wgtVer // настройки уже были, а версия новая — это обновление
 	cfg.SeenVer = wgtVer
+	cfg.SeenNote = c.SeenNote
+	setWhatsNew(c.SeenNote) // «что нового» из релиз-заметок прошлого обновления
 }
 
 var saveMu sync.Mutex

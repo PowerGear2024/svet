@@ -7,6 +7,7 @@ package main
 
 import (
 	"math"
+	"strings"
 	"time"
 )
 
@@ -34,11 +35,31 @@ type alertScreen struct {
 
 var alertShow alertScreen
 
-// whatsNew — что нового в этой версии: до 4 коротких строк, менять при выпуске.
+// whatsNew — что нового в этой версии. Обычно заполняется из релиз-заметок
+// манифеста (setWhatsNew при загрузке конфига). Значение ниже — запасное на
+// случай, когда заметок ещё нет (их сохраняет версия, с которой обновляемся).
 var whatsNew = []string{
-	"Понятные подсказки для ключей",
-	"Данные о программе в свойствах",
-	"Надёжнее запуск на Windows 8–11",
+	"Выше чёткость изображения",
+	"Парящая тень под карточкой",
+}
+
+// setWhatsNew разбивает текст релиз-заметок на строки-пункты (до 4). Пустой
+// текст оставляет запасной список.
+func setWhatsNew(note string) {
+	var out []string
+	for _, ln := range strings.Split(note, "\n") {
+		ln = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(ln), "•-–*·"))
+		ln = strings.TrimSpace(ln)
+		if ln != "" {
+			out = append(out, ln)
+		}
+	}
+	if len(out) > 4 {
+		out = out[:4]
+	}
+	if len(out) > 0 {
+		whatsNew = out
+	}
 }
 
 var (

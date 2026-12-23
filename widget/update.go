@@ -50,10 +50,21 @@ const (
 )
 
 type wpayload struct {
-	Version string `json:"version"`
-	URL     string `json:"url"`
-	Size    int64  `json:"size"`
-	SHA256  string `json:"sha256"`
+	Version string            `json:"version"`
+	URL     string            `json:"url"`
+	Size    int64             `json:"size"`
+	SHA256  string            `json:"sha256"`
+	Notes   map[string]string `json:"notes"` // «что нового» по языкам
+}
+
+// noteFor — текст «что нового» для языка интерфейса (сейчас русский), с запасными.
+func noteFor(notes map[string]string) string {
+	for _, k := range []string{"ru", "uk", "en"} {
+		if s := notes[k]; s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func verNewer(a, b string) bool {
@@ -133,6 +144,12 @@ func checkUpdate(manual bool) {
 	if int64(len(body)) != p.Size || !strings.EqualFold(hex.EncodeToString(sum[:]), p.SHA256) {
 		fail("Файл повреждён")
 		return
+	}
+	if note := noteFor(p.Notes); note != "" { // новая версия сама расскажет, что нового
+		mu.Lock()
+		cfg.SeenNote = note
+		mu.Unlock()
+		saveConfig()
 	}
 	if !swapSelf(body, p.Version) {
 		fail("Не удалось установить")
