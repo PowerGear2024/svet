@@ -16,7 +16,7 @@ type contentKey struct {
 	notice string
 	failed bool
 	wait   bool // график ещё грузится
-	pstyle int  // выбранный фон панели
+	pstyle int  // выбранный фон панели (из cfg.PanelStyle)
 	w, h   int
 }
 
@@ -52,7 +52,7 @@ func currentKey(w, h int) contentKey {
 	}
 	c := cfgCopy()
 	c.X, c.Y, c.Opacity, c.NotifyMin, c.Copies = 0, 0, 0, 0, ""
-	return contentKey{now.Unix() / 60, c, currentSched(), n, fetchFailed(), fetchPending(), panelStyle, w, h}
+	return contentKey{now.Unix() / 60, c, currentSched(), n, fetchFailed(), fetchPending(), c.PanelStyle, w, h}
 }
 
 func rasterize(s *surf, fill byte, draw func(canvas)) []byte {

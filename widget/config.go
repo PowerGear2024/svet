@@ -1,8 +1,9 @@
 package main
 
-// Настройки лёгкого виджета: город, очередь, вариант виджета (1..5),
-// вариант шкалы (1..5), автозагрузка и позиция окна. JSON рядом с настройками
-// Свет (%APPDATA%\SvetUzhgorod\widget.json) — отдельный файл, Свет не трогаем.
+// Настройки лёгкого виджета: город, очередь, вариант виджета (1..6),
+// фон «Панели» (0..5), вариант шкалы (1..5), автозагрузка и позиция окна.
+// JSON рядом с настройками Свет (%APPDATA%\SvetUzhgorod\widget.json) —
+// отдельный файл, Свет не трогаем.
 
 import (
 	"encoding/json"
@@ -14,9 +15,10 @@ import (
 type wconfig struct {
 	City      string `json:"city"`
 	Queue     string `json:"queue"`
-	Layout    int    `json:"layout"`  // 1..5 — вид виджета
-	Scale     int    `json:"scale"`   // 1..5 — дизайн шкалы
-	Theme     int    `json:"theme"`   // 1..5 — цвет
+	Layout     int    `json:"layout"`      // 1..6 — вид виджета
+	Scale      int    `json:"scale"`       // 1..5 — дизайн шкалы
+	Theme      int    `json:"theme"`       // 1..5 — цвет
+	PanelStyle int    `json:"panel_style"` // 0..5 — фон вида «Панель»
 	Opacity   int    `json:"opacity"` // 40..100 — непрозрачность, %
 	NotifyMin int    `json:"notify"`  // 0=выкл; за сколько минут предупреждать об отключении
 	Autostart bool   `json:"autostart"`
@@ -27,7 +29,7 @@ type wconfig struct {
 	Copies    string `json:"copies_checked,omitempty"` // exe, для которого поиск копий уже был
 }
 
-var cfg = wconfig{City: "uzh", Queue: "5.2", Layout: 1, Scale: 1, Theme: 1, Opacity: 100, NotifyMin: 15, X: -1, Y: -1, SeenVer: wgtVer}
+var cfg = wconfig{City: "uzh", Queue: "5.2", Layout: 1, Scale: 1, Theme: 1, PanelStyle: 0, Opacity: 100, NotifyMin: 15, X: -1, Y: -1, SeenVer: wgtVer}
 
 func cfgPath() string {
 	base, err := os.UserConfigDir()
@@ -60,6 +62,9 @@ func loadConfig() {
 	}
 	if c.Theme >= 1 && c.Theme <= len(palettes) {
 		cfg.Theme = c.Theme
+	}
+	if c.PanelStyle >= 0 && c.PanelStyle <= 5 {
+		cfg.PanelStyle = c.PanelStyle
 	}
 	if c.Opacity >= 40 && c.Opacity <= 100 {
 		cfg.Opacity = c.Opacity

@@ -40,31 +40,50 @@ func longCases() []view {
 // Ни одна надпись не заходит на другую, на шкалу, на плашку и за край карточки.
 func TestLayoutsDoNotOverlap(t *testing.T) {
 	gdipStart()
-	defer func(s float64) { probe, scale, panelStyle = nil, s, 0; fonts = map[string]uintptr{} }(scale)
+	defer func(s float64) { probe, scale, cfg.PanelStyle = nil, s, 0; fonts = map[string]uintptr{} }(scale)
 	for _, sc := range []float64{1, 1.25, 1.5, 2} {
 		scale, fonts = sc, map[string]uintptr{}
 		for layout := 1; layout <= 6; layout++ {
 			w, h := layoutSize(layout)
 			styles := []int{0}
 			if layout == 6 {
-				styles = []int{0, 5} // обычная панель и «часы-кольцо»
+				styles = []int{0, 1, 2, 3, 4, 5} // все фоны «Панели»
 			}
 			for _, st := range styles {
-				panelStyle = st
+				cfg.PanelStyle = st
 				for _, v := range longCases() {
 					var bs []box
 					probe = func(n string, x, y, w, h float64) { bs = append(bs, box{n, x, y, w, h}) }
 					rasterize(getSurf(S(w), S(h)), 0, func(c canvas) { drawContent(c, layout, w, h, v) })
 					for i, a := range bs {
 						if a.x < 4 || a.y < 3 || a.x+a.w > w-4 || a.y+a.h > h-3 {
-							t.Errorf("вид %d x%.2f: %q за краем %+v", layout, sc, a.name, a)
+							t.Errorf("вид %d стиль %d x%.2f: %q за краем %+v", layout, st, sc, a.name, a)
 						}
 						for _, b := range bs[i+1:] {
+							if cardContains(a, b) || cardContains(b, a) {
+								continue
+							}
 							ox := math.Min(a.x+a.w, b.x+b.w) - math.Max(a.x, b.x)
 							oy := math.Min(a.y+a.h, b.y+b.h) - math.Max(a.y, b.y)
 							if ox > 0.5 && oy > 0.5 {
-								t.Errorf("вид %d x%.2f: %q × %q (%.1f×%.1f)", layout, sc, a.name, b.name, ox, oy)
+								t.Errorf("вид %d стиль %d x%.2f: %q × %q (%.1f×%.1f)", layout, st, sc, a.name, b.name, ox, oy)
 							}
+						}
+					}
+					if layout == 6 {
+						var texts, bars, cards int
+						for _, b := range bs {
+							switch {
+							case len(b.name) >= 5 && b.name[:5] == "text ":
+								texts++
+							case b.name == "bars":
+								bars++
+							case len(b.name) >= 5 && b.name[:5] == "card:":
+								cards++
+							}
+						}
+						if texts < 6 || bars != 1 || cards < 1 {
+							t.Errorf("вид 6 стиль %d x%.2f: мало элементов text=%d bars=%d card=%d", st, sc, texts, bars, cards)
 						}
 					}
 					if t.Failed() {
@@ -74,6 +93,17 @@ func TestLayoutsDoNotOverlap(t *testing.T) {
 			}
 		}
 	}
+}
+
+func cardContains(card, inner box) bool {
+	if len(card.name) < 5 || card.name[:5] != "card:" {
+		return false
+	}
+	if len(inner.name) >= 5 && inner.name[:5] == "card:" {
+		return false
+	}
+	return inner.x >= card.x-0.5 && inner.y >= card.y-0.5 &&
+		inner.x+inner.w <= card.x+card.w+0.5 && inner.y+inner.h <= card.y+card.h+0.5
 }
 
 func withState(t *testing.T, city, queue string, s *Sched) {

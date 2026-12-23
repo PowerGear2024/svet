@@ -16,11 +16,18 @@ func TestAllThemesRender(t *testing.T) {
 		cfg.Theme = theme
 		for scaleN := 1; scaleN <= 5; scaleN++ {
 			cfg.Scale = scaleN
-			for layout := 1; layout <= 5; layout++ {
+			for layout := 1; layout <= 6; layout++ {
 				cfg.Layout = layout
-				w, h := layoutSize(layout)
-				if err := renderPNG(S(w), S(h), "snap/theme_probe.png"); err != nil {
-					t.Fatal(theme, scaleN, layout, err)
+				styles := []int{0}
+				if layout == 6 {
+					styles = []int{0, 1, 2, 3, 4, 5}
+				}
+				for _, st := range styles {
+					cfg.PanelStyle = st
+					w, h := layoutSize(layout)
+					if err := renderPNG(S(w), S(h), "snap/theme_probe.png"); err != nil {
+						t.Fatal(theme, scaleN, layout, st, err)
+					}
 				}
 			}
 		}

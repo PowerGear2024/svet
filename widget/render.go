@@ -26,10 +26,16 @@ var (
 	tBg  col = 0x0E1521 // фон карточки
 )
 
-// panelStyle — выбранный фон панели (0..5), как 6 вариантов из макета:
-// 0 чёрный+зелёная кромка, 1 чёрный+синяя, 2 горы на закате, 3 ночной город,
-// 4 гроза с молнией, 5 большие часы-кольцо.
-var panelStyle int
+// Фон панели (0..5) хранится в cfg.PanelStyle, как 6 вариантов из макета:
+// 0 неон, 1 сланец, 2 горы, 3 город, 4 гроза, 5 часы-кольцо.
+
+func activePanelStyle() int {
+	s := cfgCopy().PanelStyle
+	if s < 0 || s > 5 {
+		return 0
+	}
+	return s
+}
 
 var (
 	sched       *Sched // текущее расписание (обновляется в фоне)
@@ -466,7 +472,7 @@ func header(c canvas, x, y, w float64, v view) {
 func drawCard(c canvas, w, h float64) {
 	wv := currentWeather()
 	if cfgCopy().Layout == 6 {
-		drawPanelBg(c, w, h, panelStyle) // 6 фонов из макета
+		drawPanelBg(c, w, h, activePanelStyle()) // 6 фонов из макета
 		return
 	}
 	// Небольшие виджеты: тёмная подложка + неоновая кромка по погоде (без сцен/фото).
@@ -497,89 +503,6 @@ func neonEdge(c canvas, w, h float64, cl col) {
 	c.borderA(2.0, 2.0, w-4.0, h-4.0, cardRadius-1.4, lighten(cl, 0.5), 95, 1.0)
 }
 
-// drawPanelBg — один из 6 фонов панели (точная копия вариантов с макета).
-func drawPanelBg(c canvas, w, h float64, style int) {
-	c.roundA(1.2, 2.2, w-2.4, h-2.2, cardRadius, 0x000000, 70)
-	switch style {
-	case 1: // чёрный + синяя неон-полоса
-		c.roundGrad(0, 0, w, h, cardRadius, 0x0C1016, 0x05070B, 255)
-		c.glow(w*0.5, h*0.4, w*0.5, 0x123A66, 26)
-		neonEdge(c, w, h, 0x3AA6FF)
-	case 2: // горы в сумерках (как фото)
-		c.roundGrad(0, 0, w, h, cardRadius, 0x191338, 0x2A1F50, 255) // небо индиго→фиолет
-		mountainScene(c, w, h)
-		neonEdge(c, w, h, 0x4FD2C8)
-	case 3: // ночной город
-		c.roundGrad(0, 0, w, h, cardRadius, 0x170D36, 0x3C2168, 255)
-		c.glow(w*0.5, h*0.3, w*0.66, 0x6E3AA8, 28)
-		drawCitySkyline(c, w, h, "kyiv", 0x2A1A4E, true)
-		neonEdge(c, w, h, 0x9A6BF5)
-	case 4: // гроза — тонкая молния у правого края
-		c.roundGrad(0, 0, w, h, cardRadius, 0x0E1626, 0x05080F, 255)
-		c.glow(w*0.5, h*0.22, w*0.7, 0x24406E, 20)
-		drawBolt(c, w, h, 0x9FE0FF)
-		neonEdge(c, w, h, 0x3AA6FF)
-	case 5: // большие часы-кольцо (фон как у чёрного)
-		c.roundGrad(0, 0, w, h, cardRadius, 0x0B0F15, 0x05070B, 255)
-		neonEdge(c, w, h, 0x3AA6FF)
-	default: // 0 — чёрный + зелёная неон-полоса
-		c.roundGrad(0, 0, w, h, cardRadius, 0x0C1016, 0x05070B, 255)
-		c.glow(w*0.5, h*0.4, w*0.5, 0x0E3A2A, 26)
-		neonEdge(c, w, h, 0x2CE0A0)
-	}
-	c.borderA(1.8, 1.8, w-3.6, h-3.6, cardRadius-1.2, 0xFFFFFF, 16, 1)
-}
-
-// drawBolt — небольшая тонкая молния у правого края (как в макете).
-func drawBolt(c canvas, w, h float64, cl col) {
-	x := w * 0.9
-	pts := []pointF{
-		pf(x+w*0.012, h*0.26), pf(x-w*0.028, h*0.52), pf(x-w*0.004, h*0.52),
-		pf(x-w*0.04, h*0.76), pf(x+w*0.022, h*0.46), pf(x-w*0.002, h*0.46),
-	}
-	c.glow(x-w*0.005, h*0.5, h*0.3, cl, 28)
-	c.polyFill(pts, cl, 240)
-	c.polyFill(pts, 0xFFFFFF, 110)
-}
-
-// mountainScene — закатные горы: розовый горизонт, солнце, слои гор со снежными
-// шапками и хвойный лес у подножия (как на фото в макете).
-func mountainScene(c canvas, w, h float64) {
-	// тёплая полоса горизонта + низкое солнце
-	c.glow(w*0.46, h*0.5, w*0.98, 0xC85A86, 26)
-	c.glow(w*0.70, h*0.47, w*0.5, 0xE8936A, 22)
-	c.glow(w*0.76, h*0.40, 48, 0xFFE7B6, 44)
-	// дальние горы (светлее) + снежные шапки
-	far := col(0x6E5C98)
-	c.polyFill([]pointF{pf(0, h), pf(0, h*0.56), pf(w*0.2, h*0.42), pf(w*0.38, h*0.54),
-		pf(w*0.56, h*0.4), pf(w*0.76, h*0.52), pf(w, h*0.46), pf(w, h)}, far, 150)
-	cap := col(0xDCD0EC)
-	c.polyFill([]pointF{pf(w*0.56, h*0.4), pf(w*0.5, h*0.49), pf(w*0.62, h*0.49)}, cap, 120)
-	c.polyFill([]pointF{pf(w*0.2, h*0.42), pf(w*0.14, h*0.5), pf(w*0.26, h*0.5)}, cap, 110)
-	// ближние горы (темнее)
-	near := col(0x2E2348)
-	c.polyFill([]pointF{pf(0, h), pf(0, h*0.66), pf(w*0.24, h*0.5), pf(w*0.46, h*0.64),
-		pf(w*0.66, h*0.5), pf(w*0.86, h*0.64), pf(w, h*0.56), pf(w, h)}, near, 215)
-	// хвойный лес у подножия + тёмный низ
-	forest := col(0x0D0A1A)
-	fy := h * 0.63
-	c.polyFill([]pointF{pf(0, fy), pf(w, fy), pf(w, h), pf(0, h)}, forest, 150)
-	for i := 0; i <= 24; i++ {
-		tx := w * float64(i) / 24
-		th := h * 0.055 * (0.55 + 0.45*math.Abs(math.Sin(float64(i)*1.3)))
-		c.polyFill([]pointF{pf(tx-5.5, fy+th*0.3), pf(tx+5.5, fy+th*0.3), pf(tx, fy-th)}, forest, 235)
-	}
-}
-
-// duskTrees — тёмная линия деревьев по низу (для горной сцены).
-func duskTrees(c canvas, w, h float64, cl col) {
-	const n = 15
-	for i := 0; i <= n; i++ {
-		tx := w * float64(i) / n
-		th := h * 0.085 * (0.7 + 0.3*math.Sin(float64(i)*1.7))
-		c.polyFill([]pointF{pf(tx-5, h), pf(tx+5, h), pf(tx, h-th)}, cl, 255)
-	}
-}
 
 // wxAccents рисует неподвижные элементы сцены под погоду (дёшево — только в
 // слой содержимого, не на каждом кадре): солнце днём, луну со звёздами ночью,
@@ -885,9 +808,12 @@ func drawContent(c canvas, layout int, w, h float64, v view) {
 	case 5:
 		layoutTiles(c, w, h, v)
 	case 6:
-		if panelStyle == 5 {
+		switch activePanelStyle() {
+		case 5:
 			layoutPanelRing(c, w, h, v)
-		} else {
+		case 1:
+			layoutPanelSlate(c, w, h, v)
+		default:
 			layoutPanel(c, w, h, v)
 		}
 	default:
@@ -1169,7 +1095,7 @@ func barsCard(c canvas, w float64, v view, title, status string, size float64, f
 
 // 2 — Свечение: крупный отсчёт, контурная плашка, полоса по часам.
 func layoutCompact(c canvas, w, h float64, v view) {
-	barsCard(c, w, v, strings.ToUpper(cityQueue(v)), statusTitle(v), 10.5, false, []int{0, 6, 12, 16, 20, 24})
+	barsCard(c, w, v, strings.ToUpper(cityQueue(v)), statusTitle(v), 10.5, false, []int{0, 6, 12, 18, 24})
 }
 
 // 3 — Строка: горизонтальная «таблетка» у трея.
@@ -1252,11 +1178,14 @@ func wxClockGlyph(c canvas, cx, cy, r float64, cl col) {
 	c.circleA(cx, cy, r*0.13, cl, 255)
 }
 
-// Значок-лампочка (в плашке статуса).
+// Значок-лампочка (в плашке статуса) — контур, как на макете.
 func wxBulb(c canvas, cx, cy, r float64, cl col) {
-	c.circleA(cx, cy-r*0.18, r*0.82, cl, 255)
-	c.roundA(cx-r*0.36, cy+r*0.36, r*0.72, r*0.5, r*0.18, cl, 255)
-	c.line(cx-r*0.24, cy+r*0.66, cx+r*0.24, cy+r*0.66, r*0.14, darken(cl, 0.3), 220)
+	c.glow(cx, cy-r*0.1, r*1.15, cl, 50)
+	c.ring(cx, cy-r*0.18, r*0.72, r*0.18, cl, 255)
+	c.line(cx-r*0.28, cy+r*0.38, cx-r*0.22, cy+r*0.62, r*0.16, cl, 255)
+	c.line(cx+r*0.28, cy+r*0.38, cx+r*0.22, cy+r*0.62, r*0.16, cl, 255)
+	c.line(cx-r*0.26, cy+r*0.64, cx+r*0.26, cy+r*0.64, r*0.16, cl, 255)
+	c.line(cx-r*0.18, cy+r*0.82, cx+r*0.18, cy+r*0.82, r*0.14, cl, 230)
 }
 
 // Значок-шеврон «›».
@@ -1286,11 +1215,11 @@ func panelPill(c canvas, x, y float64, text string, cl col) float64 {
 	if probe != nil {
 		probe("pill", x, y, bw, h)
 	}
-	c.glow(x+bw/2, y+h/2, bw*0.55, cl, 26)
+	c.glow(x+bw/2, y+h/2, bw*0.55, cl, 32)
 	c.roundA(x, y+1.4, bw, h, r, 0x000000, 65)
-	c.roundA(x, y, bw, h, r, darken(tBg, 0.1), 190)
-	c.borderA(x+0.7, y+0.7, bw-1.4, h-1.4, r, cl, 245, 1.6)
-	wxBulb(c, x+pad+3, y+h/2, 7.4, cl)
+	c.roundA(x, y, bw, h, r, darken(tBg, 0.18), 230)
+	c.borderA(x+0.7, y+0.7, bw-1.4, h-1.4, r, cl, 245, 1.7)
+	wxBulb(c, x+pad+3, y+h/2+0.4, 7.2, cl)
 	tx := x + pad + 17
 	c.text(text, tx, y, bw-(tx-x)-pad*0.5, h, 13, fSemibold, cl, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
 	return bw
@@ -1302,29 +1231,41 @@ func panelLegend(c canvas, x, y, w float64, v view) {
 		text string
 		cl   col
 	}
-	var rows []row
+	type prow struct {
+		when, what string
+		cl         col
+	}
+	var rows []prow
 	for _, s := range upcomingSegments(v) {
 		if s.off {
-			rows = append(rows, row{hhmm(s.a) + "–" + hhmm(s.b) + "  ·  Отключение", tOff})
+			rows = append(rows, prow{hhmm(s.a) + " – " + hhmm(s.b), "Отключение", tOff})
 		} else if s.a < s.b {
-			rows = append(rows, row{hhmm(s.a) + "–" + hhmm(s.b) + "  ·  Свет есть", tOn})
+			rows = append(rows, prow{hhmm(s.a) + " – " + hhmm(s.b), "Свет есть", tOn})
 		}
 	}
 	if !v.hasData {
-		rows = append(rows, row{"Сегодня  ·  графика нет", cMuted})
+		rows = append(rows, prow{"Сегодня", "графика нет", cMuted})
 	}
 	tc := cMuted
 	if v.tomOff {
 		tc = tOff
 	}
-	rows = append(rows, row{v.tom, tc})
+	if len(rows) < 2 {
+		rows = append(rows, prow{v.tom, "", tc})
+	}
 	for i, r := range rows[:min(2, len(rows))] {
 		ry := y + float64(i)*31
-		c.roundA(x, ry+1.2, w, 27, 9, 0x000000, 45)
-		c.roundGrad(x, ry, w, 27, 9, lighten(cTrack, 0.1), darken(cTrack, 0.1), 255)
+		c.roundA(x, ry+1.2, w, 27, 9, 0x000000, 50)
+		c.roundGrad(x, ry, w, 27, 9, lighten(cTrack, 0.08), darken(cTrack, 0.16), 255)
 		c.borderA(x+0.4, ry+0.4, w-0.8, 26.2, 9, lighten(cBorder, 0.1), 160, 1)
 		statusDot(c, x+17, ry+13.5, 4.4, r.cl)
-		c.textFit(r.text, x+31, ry, w-40, 27, 13, fMedium, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
+		if r.what == "" {
+			c.textFit(r.when, x+31, ry, w-40, 27, 13, fMedium, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
+			continue
+		}
+		c.textFit(r.when+"  ·  ", x+31, ry, w-40, 27, 13, fMedium, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
+		tw := c.measure(r.when+"  ·  ", 13, fMedium)
+		c.textFit(r.what, x+31+tw, ry, w-40-tw, 27, 13, fSemibold, r.cl, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
 	}
 }
 
@@ -1350,7 +1291,7 @@ func panelBars(c canvas, x, y, w, h float64, v view) {
 			cl = cAmber
 		}
 		if v.hasData && float64((i+1)*60) <= v.now {
-			cl = fadePast(cl)
+			cl = darken(mix(cl, tBg, 0.12), 0.02)
 		}
 		c.roundA(bx, y+1.6, bw, h, rad, 0x000000, 60)
 		c.roundGrad(bx, y, bw, h, rad, lighten(cl, 0.16), darken(cl, 0.14), 255)
@@ -1387,8 +1328,8 @@ func layoutPanel(c canvas, w, h float64, v view) {
 
 	// Часы и дата — крупные
 	clk := now.Format("15:04")
-	clockW := c.measure(clk, 54, fBold)
-	c.textFit(clk, p, 10, clockW+6, 62, 54, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	clockW := c.measure(clk, 58, fBold)
+	c.textFit(clk, p, 8, clockW+6, 66, 58, fBold, cText, DT_LEFT|DT_SINGLELINE)
 	c.textFit(ruDate(now), p, 80, clockW+90, 20, 14.5, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
 
 	// Погода справа
@@ -1411,7 +1352,7 @@ func layoutPanel(c canvas, w, h float64, v view) {
 	wxPin(c, p+7, ly+14, 7.5, cMuted)
 	pillW := panelPillW(c, statusTitle(v))
 	pillX := R - pillW
-	panelPill(c, pillX, ly, statusTitle(v), statusColor(v))
+	panelPill(c, pillX, ly, statusTitle(v), panelAccent(v))
 	c.textFit(cityQueue(v), p+22, ly+4, pillX-10-(p+22), 20, 15, fMedium, cText, DT_LEFT|DT_SINGLELINE)
 
 	// Отсчёт до события
@@ -1422,10 +1363,61 @@ func layoutPanel(c canvas, w, h float64, v view) {
 
 	// Шкала по часам
 	by := 228.0
-	panelBars(c, p, by, w-2*p, 32, v)
-	hourLabelsAtS(c, p, by+38, w-2*p, 11, v, []int{0, 6, 12, 18, 24})
+	panelBars(c, p, by, w-2*p, 34, v)
+	hourLabelsAtS(c, p, by+40, w-2*p, 11, v, []int{0, 6, 12, 18, 24})
 
 	// Панель «Очередь отключений»
+	panelQueue(c, w, h, 300.0, v)
+}
+
+// layoutPanelSlate — матовая карточка: отсчёт и шкала внутри отдельной панели.
+func layoutPanelSlate(c canvas, w, h float64, v view) {
+	now := clock()
+	p := 18.0
+	R := w - p
+
+	clk := now.Format("15:04")
+	clockW := c.measure(clk, 58, fBold)
+	c.textFit(clk, p, 8, clockW+6, 66, 58, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textFit(ruDate(now), p, 80, clockW+90, 20, 14.5, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
+
+	if v.wxOK {
+		dividerX := p + clockW + 22
+		c.line(dividerX, 16, dividerX, 92, 1, lighten(cBorder, 0.18), 120)
+		tw := c.measure(v.wxTemp, 30, fBold)
+		tempX := R - tw
+		const iconSize = 54.0
+		iconX := tempX - iconSize - 8
+		setAnimIcon(v.wxIcon, iconX, 10, iconSize, iconSize)
+		c.textFit(v.wxTemp, tempX, 16, tw+4, 38, 30, fBold, cText, DT_LEFT|DT_SINGLELINE)
+		condMaxW := R - (iconX + iconSize + 8)
+		cw := math.Min(c.measure(v.wxCond, 14, fMedium), condMaxW)
+		c.textFit(v.wxCond, R-cw, 54, cw, 18, 14, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
+	}
+
+	ly := 106.0
+	wxPin(c, p+7, ly+14, 7.5, cMuted)
+	pillW := panelPillW(c, statusTitle(v))
+	pillX := R - pillW
+	panelPill(c, pillX, ly, statusTitle(v), panelAccent(v))
+	c.textFit(cityQueue(v), p+22, ly+4, pillX-10-(p+22), 20, 15, fMedium, cText, DT_LEFT|DT_SINGLELINE)
+
+	py, ph := 148.0, 138.0
+	if probe != nil {
+		probe("card:inner", p, py, w-2*p, ph)
+	}
+	c.roundA(p, py+1.4, w-2*p, ph, 16, 0x000000, 55)
+	c.roundGrad(p, py, w-2*p, ph, 16, 0x252C36, 0x1A2028, 255)
+	c.borderA(p+0.5, py+0.5, w-2*p-1, ph-1, 16, 0x4A5564, 180, 1.1)
+
+	ip := p + 14
+	cyr := py + 10
+	wxClockGlyph(c, ip+13, cyr+22, 13, cAmber)
+	c.textFit(bigValue(v), ip+36, cyr, R-ip-36, 34, 28, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textFit(nextEventText(v), ip+36, cyr+34, R-ip-36, 18, 13.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	panelBars(c, ip, py+78, w-2*ip, 28, v)
+	hourLabelsAtS(c, ip, py+110, w-2*ip, 11, v, []int{0, 6, 12, 18, 24})
+
 	panelQueue(c, w, h, 300.0, v)
 }
 
@@ -1434,9 +1426,21 @@ func panelQueue(c canvas, w, h, qpY float64, v view) {
 	p := 18.0
 	R := w - p
 	qpH := h - p - qpY
-	c.roundA(p, qpY+1.4, w-2*p, qpH, 15, 0x000000, 60)
-	c.roundGrad(p, qpY, w-2*p, qpH, 15, lighten(cTrack, 0.07), darken(cTrack, 0.12), 235)
-	c.borderA(p+0.4, qpY+0.4, w-2*p-0.8, qpH-0.8, 15, lighten(cBorder, 0.1), 170, 1)
+	if probe != nil {
+		probe("card:queue", p, qpY, w-2*p, qpH)
+	}
+	fillTop, fillBot := lighten(cTrack, 0.04), darken(cTrack, 0.18)
+	if activePanelStyle() == 3 {
+		fillTop, fillBot = 0x1A1230, 0x100A20
+	}
+	c.roundA(p, qpY+1.4, w-2*p, qpH, 15, 0x000000, 70)
+	c.roundGrad(p, qpY, w-2*p, qpH, 15, fillTop, fillBot, 255)
+	rim := lighten(cBorder, 0.1)
+	if activePanelStyle() == 5 {
+		rim = 0x4AA8FF
+		c.glow(w*0.5, qpY+qpH*0.55, w*0.42, 0x3A7CFF, 22)
+	}
+	c.borderA(p+0.4, qpY+0.4, w-2*p-0.8, qpH-0.8, 15, rim, 210, 1.2)
 	wxListGlyph(c, p+19, qpY+19, 6.5, cMuted)
 	c.textFit("Очередь отключений", p+38, qpY+7, w-2*p-38-28, 20, 14.5, fSemibold, cText, DT_LEFT|DT_SINGLELINE)
 	wxChevron(c, R-16, qpY+19, 6.5, cMuted)
@@ -1449,13 +1453,13 @@ func layoutPanelRing(c canvas, w, h float64, v view) {
 	now := clock()
 	p := 18.0
 	R := w - p
-	cx, cy, rr := 110.0, 98.0, 74.0
+	cx, cy, rr := 104.0, 106.0, 98.0
 
 	ringClock(c, cx, cy, rr)
-	c.textFit(now.Format("15:04"), cx-98, cy-26, 196, 44, 34, fBold, cText, DT_CENTER|DT_SINGLELINE)
-	c.textFit(ruDateShort(now), cx-98, cy+14, 196, 16, 11, fMedium, cMuted, DT_CENTER|DT_SINGLELINE)
+	c.textFit(now.Format("15:04"), cx-92, cy-30, 184, 50, 40, fBold, cText, DT_CENTER|DT_SINGLELINE)
+	c.textFit(ruDateShort(now), cx-88, cy+18, 176, 16, 12.5, fMedium, cMuted, DT_CENTER|DT_SINGLELINE)
 
-	x0 := 208.0
+	x0 := 214.0
 	if v.wxOK {
 		tw := c.measure(v.wxTemp, 30, fBold)
 		cw := c.measure(v.wxCond, 14, fMedium)
@@ -1474,14 +1478,14 @@ func layoutPanelRing(c canvas, w, h float64, v view) {
 	}
 	wxPin(c, x0+7, 100, 7.5, cMuted)
 	c.textFit(cityQueue(v), x0+22, 90, R-(x0+22), 20, 15, fMedium, cText, DT_LEFT|DT_SINGLELINE)
-	panelPill(c, x0, 116, statusTitle(v), statusColor(v))
+	panelPill(c, x0, 116, statusTitle(v), panelAccent(v))
 
 	cyr := 156.0
 	wxClockGlyph(c, x0+11, cyr+22, 13, cAmber)
 	c.textFit(bigValue(v), x0+33, cyr, R-(x0+33), 36, 28, fBold, cText, DT_LEFT|DT_SINGLELINE)
 	c.textFit(nextEventText(v), x0+33, cyr+34, R-(x0+33), 18, 13.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 
-	by := 212.0
+	by := 214.0
 	panelBars(c, p, by, w-2*p, 32, v)
 	hourLabelsAtS(c, p, by+38, w-2*p, 11, v, []int{0, 6, 12, 18, 24})
 
@@ -1490,10 +1494,14 @@ func layoutPanelRing(c canvas, w, h float64, v view) {
 
 // ringClock — большое яркое неоновое кольцо (голубой→фиолетовый) для часов.
 func ringClock(c canvas, cx, cy, r float64) {
-	c.glow(cx, cy, r*1.2, 0x4A7BFF, 30)
-	c.arc(cx, cy, r, 130, 190, 9, 0x2FB6FF, 255)
-	c.arc(cx, cy, r, -60, 190, 9, 0x9A6BF5, 255)
-	c.arc(cx, cy, r, 118, 56, 9, lighten(0x2FB6FF, 0.45), 175)
+	c.glow(cx, cy, r*1.38, 0x4A7BFF, 52)
+	c.glow(cx-r*0.35, cy+r*0.2, r*0.78, 0x7A5CFF, 36)
+	c.glow(cx+r*0.4, cy-r*0.25, r*0.72, 0x2FD0FF, 38)
+	c.circleA(cx, cy, r-8, 0x070B12, 230)
+	c.arc(cx, cy, r, 130, 200, 11, 0x2FB6FF, 255)
+	c.arc(cx, cy, r, -70, 200, 11, 0x9A6BF5, 255)
+	c.arc(cx, cy, r, 110, 70, 11, lighten(0x2FB6FF, 0.5), 200)
+	c.ring(cx, cy, r-7, 1.4, 0xFFFFFF, 28)
 }
 
 func drawNotice(c canvas, w, h float64) {
