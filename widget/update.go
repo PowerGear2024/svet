@@ -41,7 +41,7 @@ func trustedHost(u string) bool {
 }
 
 const (
-	wgtVer    = "1.4.6"
+	wgtVer    = "1.4.7"
 	updRepo   = "PowerGear2024/svet"
 	updPubKey = "9BCIVb+y62NZdR/WUlupA2GpkRkpbSIW43/QL1sbDqk="
 	updMaxExe = 64 << 20
