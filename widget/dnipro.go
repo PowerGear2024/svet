@@ -79,7 +79,10 @@ func parseDnipro(body []byte, now time.Time) (*Sched, error) {
 		if err != nil {
 			continue
 		}
-		date := time.Unix(n, 0).UTC().Format("2006-01-02")
+		// Днепр помечает сутки киевской полуночью (в отличие от OE — полночь UTC),
+		// поэтому дату берём в локальной зоне now, как и dayKey, иначе ts уедет на
+		// день назад и сегодняшний график не совпадёт («график не опубликован»).
+		date := time.Unix(n, 0).In(now.Location()).Format("2006-01-02")
 		switch date {
 		case today:
 			todayDay = mk(queues, date)
