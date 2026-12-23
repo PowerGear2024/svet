@@ -1,0 +1,77 @@
+{
+  "clear-day": {
+    "n": 45,
+    "period": 5.625,
+    "detected": 5.625
+  },
+  "clear-night": {
+    "n": 32,
+    "period": 4,
+    "detected": 4
+  },
+  "partly-cloudy-day": {
+    "n": 45,
+    "period": 5.625,
+    "detected": 5.625
+  },
+  "partly-cloudy-night": {
+    "n": 32,
+    "period": 4,
+    "detected": 4
+  },
+  "overcast-day": {
+    "n": 45,
+    "period": 5.625,
+    "detected": 5.625
+  },
+  "overcast-night": {
+    "n": 32,
+    "period": 4,
+    "detected": 4
+  },
+  "fog-day": {
+    "n": 45,
+    "period": 5.625,
+    "detected": 5.625
+  },
+  "fog-night": {
+    "n": 40,
+    "period": 5,
+    "detected": 5
+  },
+  "drizzle": {
+    "n": 12,
+    "period": 1.5,
+    "detected": 1.5
+  },
+  "rain": {
+    "n": 10,
+    "period": 0.7,
+    "detected": 0.7
+  },
+  "sleet": {
+    "n": 45,
+    "period": 5.625,
+    "detected": 5.625
+  },
+  "snow": {
+    "n": 45,
+    "period": 5.625,
+    "detected": 5.625
+  },
+  "thunderstorms-day": {
+    "n": 45,
+    "period": 5.625,
+    "detected": 5.625
+  },
+  "thunderstorms-night": {
+    "n": 16,
+    "period": 2,
+    "detected": 2
+  },
+  "mist": {
+    "n": 40,
+    "period": 5,
+    "detected": 5
+  }
+}

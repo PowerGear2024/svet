@@ -8,8 +8,6 @@ package main
 // чёрном и на белом: разница даёт прозрачность каждого канала (в том числе для
 // сглаживания ClearType), и свет огонька проходит ровно там, где виден фон.
 
-import "math"
-
 // contentKey — всё, от чего зависит неподвижная часть кадра.
 type contentKey struct {
 	minute int64
@@ -18,6 +16,7 @@ type contentKey struct {
 	notice string
 	failed bool
 	wait   bool // график ещё грузится
+	pstyle int  // выбранный фон панели
 	w, h   int
 }
 
@@ -53,7 +52,7 @@ func currentKey(w, h int) contentKey {
 	}
 	c := cfgCopy()
 	c.X, c.Y, c.Opacity, c.NotifyMin, c.Copies = 0, 0, 0, 0, ""
-	return contentKey{now.Unix() / 60, c, currentSched(), n, fetchFailed(), fetchPending(), w, h}
+	return contentKey{now.Unix() / 60, c, currentSched(), n, fetchFailed(), fetchPending(), panelStyle, w, h}
 }
 
 func rasterize(s *surf, fill byte, draw func(canvas)) []byte {
@@ -154,11 +153,14 @@ func composeFrame(s *surf, t float64) {
 		lay.rebuild(s, key)
 	}
 	copy(s.pix, lay.base)
-	for _, sp := range ambientSprites(lay.lw, lay.lh, t, lay.glow) {
-		lay.blend(s, sp, false)
-	}
-	if lay.mark.ok {
-		p := 0.5 + 0.5*math.Sin(t*math.Pi*0.8)
-		lay.blend(s, sprite{lay.mark.x, lay.mark.y, 9 + 4*p, 0.20 + 0.25*p, cText}, true)
+	// Анимируется ТОЛЬКО значок погоды — никаких осадков/вспышек/огоньков.
+	// Содержимое статично (готовый кадр), значок перерисовывается на момент t.
+	if animIcon.ok {
+		if wv := currentWeather(); wv.ok {
+			cv := newCanvas(s.dc)
+			cv.drawWxAnim(animIcon.name, t, animIcon.x, animIcon.y, animIcon.w, animIcon.h)
+			call(pGdipFlush, cv.g, 1)
+			cv.done()
+		}
 	}
 }

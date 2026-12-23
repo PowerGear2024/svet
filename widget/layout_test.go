@@ -27,35 +27,49 @@ func longCases() []view {
 		out = append(out, view{city: city, queue: "60.1", hasData: true, now: 1300, ivs: iv},
 			view{city: city, queue: "60.1"}, view{city: city, queue: "60.1", loading: true}, view{city: city, queue: "60.1", failed: true})
 	}
+	// половина случаев — с погодой (для вида «Панель»): самая длинная строка условия
+	n := len(out)
+	for i := 0; i < n; i++ {
+		w := out[i]
+		w.wxOK, w.wxTemp, w.wxCond, w.wxIcon = true, "-12°C", "Облачно с прояснениями", "overcast-day"
+		out = append(out, w)
+	}
 	return out
 }
 
 // Ни одна надпись не заходит на другую, на шкалу, на плашку и за край карточки.
 func TestLayoutsDoNotOverlap(t *testing.T) {
 	gdipStart()
-	defer func(s float64) { probe, scale = nil, s; fonts = map[string]uintptr{} }(scale)
+	defer func(s float64) { probe, scale, panelStyle = nil, s, 0; fonts = map[string]uintptr{} }(scale)
 	for _, sc := range []float64{1, 1.25, 1.5, 2} {
 		scale, fonts = sc, map[string]uintptr{}
-		for layout := 1; layout <= 5; layout++ {
+		for layout := 1; layout <= 6; layout++ {
 			w, h := layoutSize(layout)
-			for _, v := range longCases() {
-				var bs []box
-				probe = func(n string, x, y, w, h float64) { bs = append(bs, box{n, x, y, w, h}) }
-				rasterize(getSurf(S(w), S(h)), 0, func(c canvas) { drawContent(c, layout, w, h, v) })
-				for i, a := range bs {
-					if a.x < 4 || a.y < 3 || a.x+a.w > w-4 || a.y+a.h > h-3 {
-						t.Errorf("вид %d x%.2f: %q за краем %+v", layout, sc, a.name, a)
-					}
-					for _, b := range bs[i+1:] {
-						ox := math.Min(a.x+a.w, b.x+b.w) - math.Max(a.x, b.x)
-						oy := math.Min(a.y+a.h, b.y+b.h) - math.Max(a.y, b.y)
-						if ox > 0.5 && oy > 0.5 {
-							t.Errorf("вид %d x%.2f: %q × %q (%.1f×%.1f)", layout, sc, a.name, b.name, ox, oy)
+			styles := []int{0}
+			if layout == 6 {
+				styles = []int{0, 5} // обычная панель и «часы-кольцо»
+			}
+			for _, st := range styles {
+				panelStyle = st
+				for _, v := range longCases() {
+					var bs []box
+					probe = func(n string, x, y, w, h float64) { bs = append(bs, box{n, x, y, w, h}) }
+					rasterize(getSurf(S(w), S(h)), 0, func(c canvas) { drawContent(c, layout, w, h, v) })
+					for i, a := range bs {
+						if a.x < 4 || a.y < 3 || a.x+a.w > w-4 || a.y+a.h > h-3 {
+							t.Errorf("вид %d x%.2f: %q за краем %+v", layout, sc, a.name, a)
+						}
+						for _, b := range bs[i+1:] {
+							ox := math.Min(a.x+a.w, b.x+b.w) - math.Max(a.x, b.x)
+							oy := math.Min(a.y+a.h, b.y+b.h) - math.Max(a.y, b.y)
+							if ox > 0.5 && oy > 0.5 {
+								t.Errorf("вид %d x%.2f: %q × %q (%.1f×%.1f)", layout, sc, a.name, b.name, ox, oy)
+							}
 						}
 					}
-				}
-				if t.Failed() {
-					return
+					if t.Failed() {
+						return
+					}
 				}
 			}
 		}

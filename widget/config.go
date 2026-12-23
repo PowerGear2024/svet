@@ -52,7 +52,7 @@ func loadConfig() {
 	if c.Queue != "" {
 		cfg.Queue = c.Queue
 	}
-	if c.Layout >= 1 && c.Layout <= 5 {
+	if c.Layout >= 1 && c.Layout <= 6 {
 		cfg.Layout = c.Layout
 	}
 	if c.Scale >= 1 && c.Scale <= 5 {

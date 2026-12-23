@@ -20,7 +20,7 @@ const (
 	idNotifyBase  = 700
 )
 
-var layoutNames = []string{"", "Кольцо", "Свечение", "Строка", "Большой", "Шкала"}
+var layoutNames = []string{"", "Кольцо", "Свечение", "Строка", "Большой", "Шкала", "Панель"}
 var opacityLevels = []int{100, 90, 80, 70, 60, 50}
 var notifyLevels = []int{0, 5, 10, 15, 30, 60}
 
@@ -57,7 +57,7 @@ func showMenu(hwnd uintptr) {
 	menuItem(m, MF_POPUP, queue, "Очередь")
 
 	lay := subMenu()
-	for n := 1; n <= 5; n++ {
+	for n := 1; n <= 6; n++ {
 		menuItem(lay, checkFlag(n == cur.Layout), uintptr(idLayoutBase+n), layoutNames[n])
 	}
 	menuItem(m, MF_POPUP, lay, "Вид виджета")
@@ -145,6 +145,7 @@ func onCommand(id int) {
 		mu.Unlock()
 		saveConfig()
 		go refresh()
+		go refreshWeather() // город сменили — погода сменилась
 	case id >= idQueueBase && id < idQueueBase+len(queuesFor(cfgCopy().City)):
 		qs := queuesFor(cfgCopy().City)
 		mu.Lock()
@@ -152,7 +153,7 @@ func onCommand(id int) {
 		mu.Unlock()
 		saveConfig()
 		renderWindow()
-	case id > idLayoutBase && id <= idLayoutBase+5:
+	case id > idLayoutBase && id <= idLayoutBase+6:
 		mu.Lock()
 		cfg.Layout = id - idLayoutBase
 		mu.Unlock()

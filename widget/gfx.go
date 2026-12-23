@@ -39,7 +39,33 @@ var (
 	pGdipCreateLineBrush  = gdiplus.NewProc("GdipCreateLineBrush")
 	pGdipSetClipRect      = gdiplus.NewProc("GdipSetClipRect")
 	pGdipResetClip        = gdiplus.NewProc("GdipResetClip")
+	pGdipCreateBitmapS0   = gdiplus.NewProc("GdipCreateBitmapFromScan0")
+	pGdipDrawImageRectI   = gdiplus.NewProc("GdipDrawImageRectI")
+	pGdipDrawImageRectR   = gdiplus.NewProc("GdipDrawImageRectRectI")
+	pGdipSetInterpolation = gdiplus.NewProc("GdipSetInterpolationMode")
 )
+
+// image рисует картинку (иконку) целиком в прямоугольник x,y,w,h логических единиц.
+func (c canvas) image(bm uintptr, x, y, w, h float64) {
+	if bm == 0 {
+		return
+	}
+	call(pGdipSetInterpolation, c.g, 7) // HighQualityBicubic
+	call(pGdipDrawImageRectI, c.g, bm, uintptr(int32(S(x))), uintptr(int32(S(y))), uintptr(int32(S(w))), uintptr(int32(S(h))))
+}
+
+// imageFrame рисует кадр спрайт-листа: прямоугольник [sx..sx+sw) из картинки
+// в прямоугольник x,y,w,h. Для покадровой анимации иконок.
+func (c canvas) imageFrame(bm uintptr, sx, sy, sw, sh int, x, y, w, h float64) {
+	if bm == 0 {
+		return
+	}
+	call(pGdipSetInterpolation, c.g, 7)
+	call(pGdipDrawImageRectR, c.g, bm,
+		uintptr(int32(S(x))), uintptr(int32(S(y))), uintptr(int32(S(w))), uintptr(int32(S(h))),
+		uintptr(int32(sx)), uintptr(int32(sy)), uintptr(int32(sw)), uintptr(int32(sh)),
+		2 /*UnitPixel*/, 0, 0, 0)
+}
 
 func gdipStart() {
 	type input struct {
