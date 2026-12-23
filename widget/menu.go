@@ -18,7 +18,17 @@ const (
 	idThemeBase   = 500
 	idOpacityBase = 600
 	idNotifyBase  = 700
+	idPanelBase   = 800
 )
+
+var panelStyleNames = []string{
+	"Неон",
+	"Сланец",
+	"Горы",
+	"Город",
+	"Гроза",
+	"Кольцо часов",
+}
 
 var layoutNames = []string{"", "Кольцо", "Свечение", "Строка", "Большой", "Шкала", "Панель"}
 var opacityLevels = []int{100, 90, 80, 70, 60, 50}
@@ -62,11 +72,17 @@ func showMenu(hwnd uintptr) {
 	}
 	menuItem(m, MF_POPUP, lay, "Вид виджета")
 
+	bg := subMenu()
+	for i, name := range panelStyleNames {
+		menuItem(bg, checkFlag(i == cur.PanelStyle), uintptr(idPanelBase+i), name)
+	}
+	menuItem(m, MF_POPUP, bg, "Фон панели")
+
 	th := subMenu()
 	for i, p := range palettes {
 		menuItem(th, checkFlag(i+1 == cur.Theme), uintptr(idThemeBase+i+1), p.name)
 	}
-	menuItem(m, MF_POPUP, th, "Цвет")
+	menuItem(m, MF_POPUP, th, "Тема")
 
 	op := subMenu()
 	for i, lvl := range opacityLevels {
@@ -165,6 +181,15 @@ func onCommand(id int) {
 		mu.Unlock()
 		saveConfig()
 		renderWindow()
+	case id >= idPanelBase && id < idPanelBase+len(panelStyleNames):
+		mu.Lock()
+		cfg.PanelStyle = id - idPanelBase
+		if cfg.Layout != 6 {
+			cfg.Layout = 6
+		}
+		mu.Unlock()
+		saveConfig()
+		resizeWindow()
 	case id > idThemeBase && id <= idThemeBase+len(palettes):
 		mu.Lock()
 		cfg.Theme = id - idThemeBase

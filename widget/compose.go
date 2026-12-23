@@ -1,5 +1,7 @@
 package main
 
+import "math"
+
 // Сборка кадра. Дорогая часть (карточка, текст, шкала — GDI/GDI+) рисуется
 // только когда меняется содержимое, то есть примерно раз в минуту. Каждый кадр
 // — это копия готовой картинки и несколько огоньков поверх пикселей.
@@ -16,7 +18,7 @@ type contentKey struct {
 	notice string
 	failed bool
 	wait   bool // график ещё грузится
-	pstyle int  // выбранный фон панели
+	pstyle int  // выбранный фон панели (из cfg.PanelStyle)
 	w, h   int
 }
 
@@ -52,7 +54,7 @@ func currentKey(w, h int) contentKey {
 	}
 	c := cfgCopy()
 	c.X, c.Y, c.Opacity, c.NotifyMin, c.Copies = 0, 0, 0, 0, ""
-	return contentKey{now.Unix() / 60, c, currentSched(), n, fetchFailed(), fetchPending(), panelStyle, w, h}
+	return contentKey{now.Unix() / 60, c, currentSched(), n, fetchFailed(), fetchPending(), c.PanelStyle, w, h}
 }
 
 func rasterize(s *surf, fill byte, draw func(canvas)) []byte {
@@ -159,8 +161,31 @@ func composeFrame(s *surf, t float64) {
 		if wv := currentWeather(); wv.ok {
 			cv := newCanvas(s.dc)
 			cv.drawWxAnim(animIcon.name, t, animIcon.x, animIcon.y, animIcon.w, animIcon.h)
+			if animIcon.name == "snow" {
+				drawSnowUnderCloud(cv, animIcon.x, animIcon.y, animIcon.w, animIcon.h, t)
+			}
 			call(pGdipFlush, cv.g, 1)
 			cv.done()
 		}
 	}
+}
+
+// drawSnowUnderCloud — чёткие снежинки под облаком. В спрайте анимации их нет,
+// поэтому рисуем сами, иначе значок снега остаётся пустым облаком.
+func drawSnowUnderCloud(c canvas, x, y, w, h, t float64) {
+	flakes := [][2]float64{{0.30, 0.78}, {0.50, 0.88}, {0.70, 0.78}}
+	for i, f := range flakes {
+		bob := 1.1 * math.Sin(t*1.7+float64(i)*1.3)
+		drawSnowFlake(c, x+w*f[0], y+h*f[1]+bob, math.Max(2.4, w*0.075))
+	}
+}
+
+func drawSnowFlake(c canvas, cx, cy, r float64) {
+	cl := col(0xD7F3FF)
+	for i := 0; i < 3; i++ {
+		a := float64(i) * math.Pi / 3
+		dx, dy := r*math.Cos(a), r*math.Sin(a)
+		c.line(cx-dx, cy-dy, cx+dx, cy+dy, math.Max(1.05, r*0.28), cl, 245)
+	}
+	c.circleA(cx, cy, r*0.22, 0xFFFFFF, 255)
 }

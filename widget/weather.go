@@ -166,7 +166,7 @@ func wxText(code int) string {
 	case code == 1:
 		return "Малооблачно"
 	case code == 2:
-		return "Облачно с прояснениями"
+		return "Облачно"
 	case code == 3:
 		return "Пасмурно"
 	case code == 45 || code == 48:

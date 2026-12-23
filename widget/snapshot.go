@@ -230,7 +230,7 @@ func runSnapshot(dir string) {
 		wxCache["uzh"] = wv
 		sched, scheds["uzh"] = bgSched, bgSched
 		mu.Unlock()
-		panelStyle = style
+		cfg.PanelStyle = style
 		cardRadius = layoutRadius(6)
 		if err := renderPNG(S(pw), S(ph), filepath.Join(dir, file)); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -238,11 +238,26 @@ func runSnapshot(dir string) {
 	}
 	overcast := weather{temp: -1, code: 3, day: true, ok: true} // как в макете: «-1°C Пасмурно»
 	styleShot("bg0_green.png", 0, overcast)
-	styleShot("bg1_blue.png", 1, overcast)
+	styleShot("bg1_blue.png", 1, weather{temp: -1, code: 73, day: true, ok: true}) // сланец + снег
 	styleShot("bg2_mountains.png", 2, overcast)
 	styleShot("bg3_city.png", 3, weather{temp: -1, code: 3, day: false, ok: true})
-	styleShot("bg4_storm.png", 4, weather{temp: -1, code: 3, day: false, ok: true})
+	styleShot("bg4_storm.png", 4, weather{temp: -1, code: 2, day: false, ok: true}) // «Облачно»
 	styleShot("bg5_ring.png", 5, overcast)
+
+	// 9) Пять видов с погодой, как на макете №1
+	mu.Lock()
+	cfg.City, cfg.Queue, cfg.Theme, cfg.PanelStyle = "uzh", "4.2", 1, 0
+	wxCache["uzh"] = weather{temp: 3, code: 0, day: true, ok: true}
+	sched, scheds["uzh"] = bgSched, bgSched
+	mu.Unlock()
+	for layout := 1; layout <= 5; layout++ {
+		cfg.Layout = layout
+		cardRadius = layoutRadius(layout)
+		ww, hh := layoutSize(layout)
+		if err := renderPNG(S(ww), S(hh), filepath.Join(dir, fmt.Sprintf("mock_layout%d.png", layout))); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}
 
 	// кадры анимации значка (единственная анимация) — солнце на чёрном фоне
 	iconAnim := func(frames int, period float64) {
@@ -251,7 +266,7 @@ func runSnapshot(dir string) {
 		wxCache["uzh"] = weather{temp: 3, code: 0, day: true, ok: true}
 		sched, scheds["uzh"] = bgSched, bgSched
 		mu.Unlock()
-		panelStyle = 0
+		cfg.PanelStyle = 0
 		cardRadius = layoutRadius(6)
 		ww, hh := S(pw), S(ph)
 		for i := 0; i < frames; i++ {
@@ -261,5 +276,27 @@ func runSnapshot(dir string) {
 		}
 	}
 	iconAnim(45, 5.625)
-	panelStyle = 0
+	cfg.PanelStyle = 0
+
+	// 10) Четыре новые темы на всех шести видах
+	mu.Lock()
+	cfg.City, cfg.Queue, cfg.PanelStyle = "uzh", "4.2", 0
+	wxCache["uzh"] = weather{temp: -1, code: 3, day: true, ok: true}
+	sched, scheds["uzh"] = bgSched, bgSched
+	mu.Unlock()
+	for _, theme := range []int{6, 7, 8, 9} {
+		cfg.Theme = theme
+		applyTheme()
+		for layout := 1; layout <= 6; layout++ {
+			cfg.Layout = layout
+			cardRadius = layoutRadius(layout)
+			ww, hh := layoutSize(layout)
+			name := fmt.Sprintf("theme%d_layout%d.png", theme, layout)
+			if err := renderPNG(S(ww), S(hh), filepath.Join(dir, name)); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}
+	}
+	cfg.Theme = 1
+	applyTheme()
 }
