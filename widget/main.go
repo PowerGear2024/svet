@@ -122,6 +122,8 @@ func main() {
 	renderWindow()
 	call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
 	call(pSetWindowPos, winHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
+	createShadow(hinst)      // парящая тень — отдельное окно позади виджета
+	syncShadow(time.Now())
 	initFrameRate() // цель — частота монитора (максимум на мощных)
 
 	lastUpd = time.Now()

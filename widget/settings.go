@@ -252,6 +252,7 @@ func openSettings() {
 	// Прячем сам виджет, пока открыты настройки: окно вырастает из его места,
 	// и виджет не должен торчать рядом — визуально «виджет превращается в настройки».
 	call(pShowWindow, winHwnd, SW_HIDE)
+	widgetHidden = true // прячем и парящую тень вместе с виджетом
 
 	settings.anim, settings.animT, settings.animDir = true, 0, 1
 	settings.curW, settings.curH = ww, wh
@@ -310,6 +311,7 @@ func animTick() {
 		} else {
 			call(pShowWindow, settings.hwnd, SW_HIDE)
 			call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE) // вернуть виджет после сворачивания
+			widgetHidden = false                          // и парящую тень
 			renderWindow()
 		}
 	}

@@ -78,16 +78,72 @@ func (l *layers) rebuild(s *surf, key contentKey) {
 	l.mark, l.glow = curMark, statusColor(v)
 }
 
+// ssFactor — во сколько раз печатать слои крупнее для супер-сэмплинга. Печать
+// идёт один раз на смену содержимого, поэтому ×2 почти бесплатно, а края и текст
+// становятся заметно чётче (на 100% DPI больше нечему их сглаживать).
+var ssMax = 2 // максимум супер-сэмплинга (1 — выключить)
+
+func ssFactor(w, h int) int {
+	if ssMax > 1 && w > 0 && h > 0 && w*h*4 <= 9_000_000 {
+		return 2
+	}
+	return 1
+}
+
+// downsample усредняет блоки ss×ss (box-фильтр): сглаживает ступеньки кривых и
+// контуры букв. Берём только RGB — альфа кадра задаётся маской скругления.
+func downsample(src []byte, bw, bh, ss int) []byte {
+	dw, dh := bw/ss, bh/ss
+	out := make([]byte, dw*dh*4)
+	n := ss * ss
+	for y := 0; y < dh; y++ {
+		for x := 0; x < dw; x++ {
+			var b, g, r int
+			base := (y*ss*bw + x*ss) * 4
+			for yy := 0; yy < ss; yy++ {
+				p := base + yy*bw*4
+				for xx := 0; xx < ss; xx++ {
+					b += int(src[p])
+					g += int(src[p+1])
+					r += int(src[p+2])
+					p += 4
+				}
+			}
+			d := (y*dw + x) * 4
+			out[d], out[d+1], out[d+2] = byte(b/n), byte(g/n), byte(r/n)
+		}
+	}
+	return out
+}
+
 // build снимает карточку и содержимое и собирает из них готовую картинку.
 func (l *layers) build(s *surf, key contentKey, w, h float64, card, content func(canvas)) {
-	if s.dc == 0 {
-		s = getSurf(s.w, s.h) // рисовать надписи можно только на поверхности GDI
-	}
+	dw, dh := s.w, s.h
 	l.lw, l.lh = w, h
-	l.card = rasterize(s, 0, card)
-	black := rasterize(s, 0, content)
-	white := rasterize(s, 255, content)
-	l.mask = cornerCoverage(s.w, s.h, px(cardRadius))
+	var cardL, black, white []byte
+	if ss := ssFactor(dw, dh); ss > 1 {
+		bs := makeSurf(dw*ss, dh*ss) // печатаем крупнее на отдельной поверхности
+		old := scale
+		scale = old * float64(ss)
+		cardL = rasterize(bs, 0, card)
+		black = rasterize(bs, 0, content)
+		white = rasterize(bs, 255, content)
+		scale = old
+		bs.free()
+		cardL = downsample(cardL, dw*ss, dh*ss, ss)
+		black = downsample(black, dw*ss, dh*ss, ss)
+		white = downsample(white, dw*ss, dh*ss, ss)
+	} else {
+		bs := s
+		if bs.dc == 0 {
+			bs = getSurf(dw, dh) // рисовать надписи можно только на поверхности GDI
+		}
+		cardL = rasterize(bs, 0, card)
+		black = rasterize(bs, 0, content)
+		white = rasterize(bs, 255, content)
+	}
+	l.card = cardL
+	l.mask = cornerCoverage(dw, dh, px(cardRadius))
 	l.black, l.trans = black, white
 	l.base = make([]byte, len(black))
 	for i := 0; i < len(black); i += 4 {

@@ -261,11 +261,14 @@ func fontFace(face string) string {
 }
 
 func font(face string, size float64, weight int) uintptr {
-	k := fmt.Sprintf("%s/%.1f/%d", face, size, weight)
+	// Ключ по ПИКСЕЛЬНОЙ высоте: при смене масштаба (супер-сэмплинг, окно
+	// настроек) нужен шрифт другого размера, иначе возьмётся старый из кэша.
+	px := S(size)
+	k := fmt.Sprintf("%s/%d/%d", face, px, weight)
 	if f, ok := fonts[k]; ok {
 		return f
 	}
-	f := call(pCreateFont, uintptr(-S(size)), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, wptr(face))
+	f := call(pCreateFont, uintptr(-px), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, wptr(face))
 	fonts[k] = f
 	return f
 }
