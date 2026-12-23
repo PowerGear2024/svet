@@ -18,9 +18,19 @@ const (
 	idThemeBase   = 500
 	idOpacityBase = 600
 	idNotifyBase  = 700
+	idPanelBase   = 800
 )
 
-var layoutNames = []string{"", "Кольцо", "Свечение", "Строка", "Большой", "Шкала"}
+var panelStyleNames = []string{
+	"Неон",
+	"Сланец",
+	"Горы",
+	"Город",
+	"Гроза",
+	"Кольцо часов",
+}
+
+var layoutNames = []string{"", "Кольцо", "Свечение", "Строка", "Большой", "Шкала", "Панель"}
 var opacityLevels = []int{100, 90, 80, 70, 60, 50}
 var notifyLevels = []int{0, 5, 10, 15, 30, 60}
 
@@ -57,16 +67,22 @@ func showMenu(hwnd uintptr) {
 	menuItem(m, MF_POPUP, queue, "Очередь")
 
 	lay := subMenu()
-	for n := 1; n <= 5; n++ {
+	for n := 1; n <= 6; n++ {
 		menuItem(lay, checkFlag(n == cur.Layout), uintptr(idLayoutBase+n), layoutNames[n])
 	}
 	menuItem(m, MF_POPUP, lay, "Вид виджета")
+
+	bg := subMenu()
+	for i, name := range panelStyleNames {
+		menuItem(bg, checkFlag(i == cur.PanelStyle), uintptr(idPanelBase+i), name)
+	}
+	menuItem(m, MF_POPUP, bg, "Фон панели")
 
 	th := subMenu()
 	for i, p := range palettes {
 		menuItem(th, checkFlag(i+1 == cur.Theme), uintptr(idThemeBase+i+1), p.name)
 	}
-	menuItem(m, MF_POPUP, th, "Цвет")
+	menuItem(m, MF_POPUP, th, "Тема")
 
 	op := subMenu()
 	for i, lvl := range opacityLevels {
@@ -145,6 +161,7 @@ func onCommand(id int) {
 		mu.Unlock()
 		saveConfig()
 		go refresh()
+		go refreshWeather() // город сменили — погода сменилась
 	case id >= idQueueBase && id < idQueueBase+len(queuesFor(cfgCopy().City)):
 		qs := queuesFor(cfgCopy().City)
 		mu.Lock()
@@ -152,7 +169,7 @@ func onCommand(id int) {
 		mu.Unlock()
 		saveConfig()
 		renderWindow()
-	case id > idLayoutBase && id <= idLayoutBase+5:
+	case id > idLayoutBase && id <= idLayoutBase+6:
 		mu.Lock()
 		cfg.Layout = id - idLayoutBase
 		mu.Unlock()
@@ -164,6 +181,15 @@ func onCommand(id int) {
 		mu.Unlock()
 		saveConfig()
 		renderWindow()
+	case id >= idPanelBase && id < idPanelBase+len(panelStyleNames):
+		mu.Lock()
+		cfg.PanelStyle = id - idPanelBase
+		if cfg.Layout != 6 {
+			cfg.Layout = 6
+		}
+		mu.Unlock()
+		saveConfig()
+		resizeWindow()
 	case id > idThemeBase && id <= idThemeBase+len(palettes):
 		mu.Lock()
 		cfg.Theme = id - idThemeBase
