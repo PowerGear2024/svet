@@ -277,4 +277,26 @@ func runSnapshot(dir string) {
 	}
 	iconAnim(45, 5.625)
 	cfg.PanelStyle = 0
+
+	// 10) Четыре новые темы на всех шести видах
+	mu.Lock()
+	cfg.City, cfg.Queue, cfg.PanelStyle = "uzh", "4.2", 0
+	wxCache["uzh"] = weather{temp: -1, code: 3, day: true, ok: true}
+	sched, scheds["uzh"] = bgSched, bgSched
+	mu.Unlock()
+	for _, theme := range []int{6, 7, 8, 9} {
+		cfg.Theme = theme
+		applyTheme()
+		for layout := 1; layout <= 6; layout++ {
+			cfg.Layout = layout
+			cardRadius = layoutRadius(layout)
+			ww, hh := layoutSize(layout)
+			name := fmt.Sprintf("theme%d_layout%d.png", theme, layout)
+			if err := renderPNG(S(ww), S(hh), filepath.Join(dir, name)); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}
+	}
+	cfg.Theme = 1
+	applyTheme()
 }

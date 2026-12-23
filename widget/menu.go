@@ -82,7 +82,7 @@ func showMenu(hwnd uintptr) {
 	for i, p := range palettes {
 		menuItem(th, checkFlag(i+1 == cur.Theme), uintptr(idThemeBase+i+1), p.name)
 	}
-	menuItem(m, MF_POPUP, th, "Цвет")
+	menuItem(m, MF_POPUP, th, "Тема")
 
 	op := subMenu()
 	for i, lvl := range opacityLevels {

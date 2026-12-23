@@ -17,7 +17,7 @@ type wconfig struct {
 	Queue     string `json:"queue"`
 	Layout     int    `json:"layout"`      // 1..6 — вид виджета
 	Scale      int    `json:"scale"`       // 1..5 — дизайн шкалы
-	Theme      int    `json:"theme"`       // 1..5 — цвет
+	Theme      int    `json:"theme"`       // 1..9 — тема
 	PanelStyle int    `json:"panel_style"` // 0..5 — фон вида «Панель»
 	Opacity   int    `json:"opacity"` // 40..100 — непрозрачность, %
 	NotifyMin int    `json:"notify"`  // 0=выкл; за сколько минут предупреждать об отключении

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const (
+var (
 	cBorder col = 0x2A3A4E
 	cAmber  col = 0xF59E0B
 	cText   col = 0xEAF2FF
@@ -186,6 +186,8 @@ func statusTitle(v view) string {
 	return "Свет есть"
 }
 
+func shownStatus(v view) string { return themeStatus(v) }
+
 func subText(v view) string {
 	if !v.hasData {
 		return "Обновление…"
@@ -255,6 +257,10 @@ func hourColor(v view, hour int) col {
 }
 
 func drawScale(c canvas, x, y, w, h float64, v view) {
+	if !classicLook() {
+		drawThemeBars(c, x, y, w, h, v)
+		return
+	}
 	switch cfgCopy().Scale {
 	case 2:
 		scaleBars(c, x, y, w, h, v)
@@ -470,6 +476,10 @@ func header(c canvas, x, y, w float64, v view) {
 }
 
 func drawCard(c canvas, w, h float64) {
+	if !classicLook() {
+		drawThemeCard(c, w, h)
+		return
+	}
 	wv := currentWeather()
 	if cfgCopy().Layout == 6 {
 		drawPanelBg(c, w, h, activePanelStyle()) // 6 фонов из макета
@@ -808,6 +818,10 @@ func drawContent(c canvas, layout int, w, h float64, v view) {
 	case 5:
 		layoutTiles(c, w, h, v)
 	case 6:
+		if !classicLook() {
+			layoutPanel(c, w, h, v)
+			break
+		}
 		switch activePanelStyle() {
 		case 5:
 			layoutPanelRing(c, w, h, v)
@@ -825,6 +839,8 @@ func drawContent(c canvas, layout int, w, h float64, v view) {
 // ---------- общие элементы новых дизайнов ----------
 
 func cityQueue(v view) string { return v.city + " · " + v.queue }
+
+func shownCity(v view) string { return themeCity(v) }
 
 // Крупное значение в центре карточки: отсчёт до события или статус.
 func bigValue(v view) string {
@@ -932,6 +948,10 @@ func drawBars(c canvas, x, y, w, h float64, v view) {
 
 // Кольцо суток: дуга «свет/отключение», маркер «сейчас», молния по центру.
 func drawRing(c canvas, cx, cy, r, rw float64, v view) {
+	if !classicLook() {
+		drawThemeRing(c, cx, cy, r, rw, v)
+		return
+	}
 	c.ring(cx, cy, r, rw, cTrack, 255)
 	if v.hasData {
 		c.arc(cx, cy, r, -90, 360, rw, tOn, 255)
@@ -1068,10 +1088,10 @@ func layoutFull(c canvas, w, h float64, v view) {
 		ix := drawWxChip(c, v, w-12, 13, 22, 15)
 		rw = ix - 8 - x
 	}
-	c.textFit(cityQueue(v), x, y, rw, 15, 11, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
+	c.textFit(shownCity(v), x, y, rw, 15, 11, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
 	statusDot(c, x+5, y+28, 4.4, statusColor(v))
-	c.textFit(statusTitle(v), x+16, y+18, rw-16, 18, 12.5, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
-	c.textFit(bigValue(v), x, y+36, w-x-12, 32, 23, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textFit(shownStatus(v), x+16, y+18, rw-16, 18, 12.5, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
+	c.textDisplay(themeBig(v), x, y+36, w-x-12, 32, 23, fBold, cText, DT_LEFT|DT_SINGLELINE)
 	c.textFit(nextEventText(v), x, y+70, w-x-12, 17, 12, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 }
 
@@ -1080,22 +1100,31 @@ func barsCard(c canvas, w float64, v view, title, status string, size float64, f
 	_ = filled
 	p := 15.0
 	pw := panelPillW(c, status)
-	panelPill(c, w-p-pw, 10, status, statusColor(v))
+	if !classicLook() {
+		pw = themePanelPillW(c, status)
+		drawThemePill(c, w-p-pw, 10, status, statusColor(v))
+	} else {
+		panelPill(c, w-p-pw, 10, status, statusColor(v))
+	}
 	c.textFit(title, p, 18, w-2*p-pw-10, 16, size, fSemibold, cMuted, DT_LEFT|DT_SINGLELINE)
 	bvW := w - 2*p
 	if v.wxOK {
 		ix := drawWxChip(c, v, w-p, 54, 28, 17) // погода справа от отсчёта
 		bvW = ix - 10 - p
 	}
-	c.textFit(bigValue(v), p, 36, bvW, 34, 26, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textDisplay(themeBig(v), p, 36, bvW, 34, 26, fBold, cText, DT_LEFT|DT_SINGLELINE)
 	c.textFit(nextEventText(v), p, 70, w-2*p, 17, 12.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
-	panelBars(c, p, 93, w-2*p, 24, v)
+	if classicLook() {
+		panelBars(c, p, 93, w-2*p, 24, v)
+	} else {
+		drawThemeBars(c, p, 93, w-2*p, 24, v)
+	}
 	hourLabelsAtS(c, p, 123, w-2*p, 10, v, hours)
 }
 
 // 2 — Свечение: крупный отсчёт, контурная плашка, полоса по часам.
 func layoutCompact(c canvas, w, h float64, v view) {
-	barsCard(c, w, v, strings.ToUpper(cityQueue(v)), statusTitle(v), 10.5, false, []int{0, 6, 12, 18, 24})
+	barsCard(c, w, v, strings.ToUpper(shownCity(v)), shownStatus(v), 10.5, false, []int{0, 6, 12, 18, 24})
 }
 
 // 3 — Строка: горизонтальная «таблетка» у трея.
@@ -1103,8 +1132,8 @@ func layoutMedium(c canvas, w, h float64, v view) {
 	cy := h / 2
 	statusDot(c, 28, cy, 12, statusColor(v))
 	c.polyFill(boltPts(28, cy, 7), 0xFFFFFF, 255)
-	c.textFit(statusTitle(v), 47, cy-17, 104, 17, 12, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
-	c.textFit(cityQueue(v), 47, cy+1, 104, 14, 9.5, fRegular, cMuted, DT_LEFT|DT_SINGLELINE)
+	c.textFit(shownStatus(v), 47, cy-17, 104, 17, 12, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
+	c.textFit(shownCity(v), 47, cy+1, 104, 14, 9.5, fRegular, cMuted, DT_LEFT|DT_SINGLELINE)
 
 	barsW := 98.0
 	rightPad := 18.0
@@ -1115,7 +1144,7 @@ func layoutMedium(c canvas, w, h float64, v view) {
 	barsX := w - barsW - rightPad
 	bx := 158.0
 	bw := barsX - 10 - bx
-	c.textFit(bigValue(v), bx, cy-20, bw, 24, 16.5, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textDisplay(themeBig(v), bx, cy-20, bw, 24, 16.5, fBold, cText, DT_LEFT|DT_SINGLELINE)
 	sub := nextEventText(v)
 	if v.hasUntil {
 		sub = "до " + v.untilClock
@@ -1124,16 +1153,25 @@ func layoutMedium(c canvas, w, h float64, v view) {
 		}
 	}
 	c.textFit(sub, bx, cy+2, bw, 14, 10, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
-	panelBars(c, barsX, cy-11, barsW, 20, v)
+	if classicLook() {
+		panelBars(c, barsX, cy-11, barsW, 20, v)
+	} else {
+		drawThemeBars(c, barsX, cy-11, barsW, 20, v)
+	}
 }
 
 // 4 — Большой: шапка с плашкой, панель с отсчётом и шкалой, список интервалов.
 func layoutMini(c canvas, w, h float64, v view) {
 	p := 14.0
-	pw := panelPillW(c, statusTitle(v))
-	panelPill(c, w-p-pw, 9, statusTitle(v), statusColor(v))
+	pw := panelPillW(c, shownStatus(v))
+	if !classicLook() {
+		pw = themePanelPillW(c, shownStatus(v))
+		drawThemePill(c, w-p-pw, 9, shownStatus(v), statusColor(v))
+	} else {
+		panelPill(c, w-p-pw, 9, statusTitle(v), statusColor(v))
+	}
 	wxPin(c, p+6, 25, 6.5, cMuted)
-	c.textFit(cityQueue(v), p+18, 16, w-2*p-18-pw-8, 18, 13, fMedium, cText, DT_LEFT|DT_SINGLELINE)
+	c.textFit(shownCity(v), p+18, 16, w-2*p-18-pw-8, 18, 13, fMedium, cText, DT_LEFT|DT_SINGLELINE)
 
 	py, ph := 46.0, 104.0
 	c.roundA(p, py+1.4, w-2*p, ph, 14, 0x000000, 55)
@@ -1146,9 +1184,13 @@ func layoutMini(c canvas, w, h float64, v view) {
 		ix := drawWxChip(c, v, w-p-13, py+17, 26, 16) // погода в углу панели
 		bvW = ix - 8 - ip
 	}
-	c.textFit(bigValue(v), ip, py+4, bvW, 32, 24, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textDisplay(themeBig(v), ip, py+4, bvW, 32, 24, fBold, cText, DT_LEFT|DT_SINGLELINE)
 	c.textFit(nextEventText(v), ip, py+36, w-2*ip, 17, 12.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
-	panelBars(c, ip, py+58, w-2*ip, 24, v)
+	if classicLook() {
+		panelBars(c, ip, py+58, w-2*ip, 24, v)
+	} else {
+		drawThemeBars(c, ip, py+58, w-2*ip, 24, v)
+	}
 	hourLabelsAtS(c, ip, py+90, w-2*ip, 10, v, []int{0, 6, 12, 18, 24})
 
 	legendRows(c, p, py+ph+8, w-2*p, v)
@@ -1156,7 +1198,11 @@ func layoutMini(c canvas, w, h float64, v view) {
 
 // 5 — Шкала: отсчёт + полоса по часам + залитая плашка с молнией.
 func layoutTiles(c canvas, w, h float64, v view) {
-	barsCard(c, w, v, cityQueue(v), statusTitle(v), 11.5, true, []int{0, 6, 12, 16, 21, 24})
+	hours := []int{0, 6, 12, 16, 21, 24}
+	if !classicLook() {
+		hours = []int{0, 6, 12, 18, 24}
+	}
+	barsCard(c, w, v, shownCity(v), shownStatus(v), 11.5, true, hours)
 }
 
 // ---------- 6 — Панель: часы, дата, погода, отсчёт, шкала, список ----------
@@ -1328,20 +1374,20 @@ func layoutPanel(c canvas, w, h float64, v view) {
 
 	// Часы и дата — крупные
 	clk := now.Format("15:04")
-	clockW := c.measure(clk, 58, fBold)
-	c.textFit(clk, p, 8, clockW+6, 66, 58, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	clockW := c.measureDisplay(clk, 58, fBold)
+	c.textDisplay(clk, p, 8, clockW+6, 66, 58, fBold, cText, DT_LEFT|DT_SINGLELINE)
 	c.textFit(ruDate(now), p, 80, clockW+90, 20, 14.5, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
 
 	// Погода справа
 	if v.wxOK {
 		dividerX := p + clockW + 22
 		c.line(dividerX, 16, dividerX, 92, 1, lighten(cBorder, 0.18), 120)
-		tw := c.measure(v.wxTemp, 30, fBold)
+		tw := c.measureDisplay(v.wxTemp, 30, fBold)
 		tempX := R - tw
 		const iconSize = 54.0
 		iconX := tempX - iconSize - 8
 		setAnimIcon(v.wxIcon, iconX, 10, iconSize, iconSize)
-		c.textFit(v.wxTemp, tempX, 16, tw+4, 38, 30, fBold, cText, DT_LEFT|DT_SINGLELINE)
+		c.textDisplay(v.wxTemp, tempX, 16, tw+4, 38, 30, fBold, cText, DT_LEFT|DT_SINGLELINE)
 		condMaxW := R - (iconX + iconSize + 8)
 		cw := math.Min(c.measure(v.wxCond, 14, fMedium), condMaxW)
 		c.textFit(v.wxCond, R-cw, 54, cw, 18, 14, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
@@ -1350,20 +1396,31 @@ func layoutPanel(c canvas, w, h float64, v view) {
 	// Город · очередь + плашка статуса
 	ly := 106.0
 	wxPin(c, p+7, ly+14, 7.5, cMuted)
-	pillW := panelPillW(c, statusTitle(v))
+	pillW := panelPillW(c, shownStatus(v))
+	if !classicLook() {
+		pillW = themePanelPillW(c, shownStatus(v))
+	}
 	pillX := R - pillW
-	panelPill(c, pillX, ly, statusTitle(v), panelAccent(v))
-	c.textFit(cityQueue(v), p+22, ly+4, pillX-10-(p+22), 20, 15, fMedium, cText, DT_LEFT|DT_SINGLELINE)
+	if classicLook() {
+		panelPill(c, pillX, ly, statusTitle(v), panelAccent(v))
+	} else {
+		drawThemePill(c, pillX, ly, shownStatus(v), panelAccent(v))
+	}
+	c.textFit(shownCity(v), p+22, ly+4, pillX-10-(p+22), 20, 15, fMedium, cText, DT_LEFT|DT_SINGLELINE)
 
 	// Отсчёт до события
 	cyr := 152.0
 	wxClockGlyph(c, p+13, cyr+23, 13, cAmber)
-	c.textFit(bigValue(v), p+36, cyr, R-(p+36), 36, 30, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textDisplay(themeBig(v), p+36, cyr, R-(p+36), 36, 30, fBold, cText, DT_LEFT|DT_SINGLELINE)
 	c.textFit(nextEventText(v), p+36, cyr+36, R-(p+36), 18, 14, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 
 	// Шкала по часам
 	by := 228.0
-	panelBars(c, p, by, w-2*p, 34, v)
+	if classicLook() {
+		panelBars(c, p, by, w-2*p, 34, v)
+	} else {
+		drawThemeBars(c, p, by, w-2*p, 34, v)
+	}
 	hourLabelsAtS(c, p, by+40, w-2*p, 11, v, []int{0, 6, 12, 18, 24})
 
 	// Панель «Очередь отключений»
@@ -1430,13 +1487,15 @@ func panelQueue(c canvas, w, h, qpY float64, v view) {
 		probe("card:queue", p, qpY, w-2*p, qpH)
 	}
 	fillTop, fillBot := lighten(cTrack, 0.04), darken(cTrack, 0.18)
-	if activePanelStyle() == 3 {
+	rim := lighten(cBorder, 0.1)
+	if !classicLook() {
+		fillTop, fillBot, rim = themeQueueFill()
+	} else if activePanelStyle() == 3 {
 		fillTop, fillBot = 0x1A1230, 0x100A20
 	}
 	c.roundA(p, qpY+1.4, w-2*p, qpH, 15, 0x000000, 70)
 	c.roundGrad(p, qpY, w-2*p, qpH, 15, fillTop, fillBot, 255)
-	rim := lighten(cBorder, 0.1)
-	if activePanelStyle() == 5 {
+	if classicLook() && activePanelStyle() == 5 {
 		rim = 0x4AA8FF
 		c.glow(w*0.5, qpY+qpH*0.55, w*0.42, 0x3A7CFF, 22)
 	}
