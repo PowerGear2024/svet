@@ -12,24 +12,15 @@ func TestAllThemesRender(t *testing.T) {
 	sched = &Sched{City: "uzh", Today: &Day{Date: "2026-12-20", Q: map[string][]Interval{
 		"4.2": {{A: 8 * 60, B: 11 * 60}, {A: 16 * 60, B: 19 * 60}},
 	}}}
-	defer func() { cfg.Theme, cfg.PanelStyle = 1, 0; applyTheme() }()
 	for theme := 1; theme <= len(palettes); theme++ {
 		cfg.Theme = theme
-		applyTheme()
 		for scaleN := 1; scaleN <= 5; scaleN++ {
 			cfg.Scale = scaleN
-			for layout := 1; layout <= 6; layout++ {
+			for layout := 1; layout <= 5; layout++ {
 				cfg.Layout = layout
-				styles := []int{0}
-				if layout == 6 {
-					styles = []int{0, 1, 2, 3, 4, 5}
-				}
-				for _, st := range styles {
-					cfg.PanelStyle = st
-					w, h := layoutSize(layout)
-					if err := renderPNG(S(w), S(h), "snap/theme_probe.png"); err != nil {
-						t.Fatal(theme, scaleN, layout, st, err)
-					}
+				w, h := layoutSize(layout)
+				if err := renderPNG(S(w), S(h), "snap/theme_probe.png"); err != nil {
+					t.Fatal(theme, scaleN, layout, err)
 				}
 			}
 		}

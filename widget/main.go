@@ -77,6 +77,7 @@ func main() {
 
 	gdipStart()
 	loadConfig()
+	uiFace = fontFace(cfg.Font)
 	newsAfter = time.Now().Add(4 * time.Second)
 	if newsPending {
 		saveConfig() // рассказываем один раз, даже если виджет сразу закроют
@@ -128,7 +129,6 @@ func main() {
 	// Тяжёлые/сетевые операции — в фоне, чтобы окно появлялось мгновенно
 	// даже на слабых ПК (ничего из этого не задерживает запуск).
 	go refresh()
-	go refreshWeather()
 	go checkUpdate(false)
 	go startupBackground()
 	go searchCopiesOnce()
@@ -220,9 +220,6 @@ func housekeep(now time.Time) {
 	tickAlerts(now)
 	if fetchDue() {
 		go refresh() // проверка графиков каждые 30 минут
-	}
-	if weatherDue() {
-		go refreshWeather() // погода тоже раз в 30 минут
 	}
 	if time.Since(lastUpd) > time.Hour { // тихая проверка обновлений раз в час
 		lastUpd = time.Now()
@@ -417,7 +414,7 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case WM_RBUTTONUP:
-		showMenu(hwnd)
+		openSettings()
 		return 0
 	case WM_COMMAND:
 		onCommand(int(wParam & 0xffff))

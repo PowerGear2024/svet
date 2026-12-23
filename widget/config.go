@@ -1,9 +1,8 @@
 package main
 
-// Настройки лёгкого виджета: город, очередь, вариант виджета (1..6),
-// фон «Панели» (0..5), вариант шкалы (1..5), автозагрузка и позиция окна.
-// JSON рядом с настройками Свет (%APPDATA%\SvetUzhgorod\widget.json) —
-// отдельный файл, Свет не трогаем.
+// Настройки лёгкого виджета: город, очередь, вариант виджета (1..5),
+// вариант шкалы (1..5), автозагрузка и позиция окна. JSON рядом с настройками
+// Свет (%APPDATA%\SvetUzhgorod\widget.json) — отдельный файл, Свет не трогаем.
 
 import (
 	"encoding/json"
@@ -15,21 +14,22 @@ import (
 type wconfig struct {
 	City      string `json:"city"`
 	Queue     string `json:"queue"`
-	Layout     int    `json:"layout"`      // 1..6 — вид виджета
-	Scale      int    `json:"scale"`       // 1..5 — дизайн шкалы
-	Theme      int    `json:"theme"`       // 1..9 — тема
-	PanelStyle int    `json:"panel_style"` // 0..5 — фон вида «Панель»
+	Layout    int    `json:"layout"`  // 1..5 — вид виджета
+	Scale     int    `json:"scale"`   // 1..5 — дизайн шкалы
+	Theme     int    `json:"theme"`   // 1..5 — цвет
 	Opacity   int    `json:"opacity"` // 40..100 — непрозрачность, %
 	NotifyMin int    `json:"notify"`  // 0=выкл; за сколько минут предупреждать об отключении
 	Autostart bool   `json:"autostart"`
 	X         int    `json:"x"` // <0 — позиция по умолчанию
 	Y         int    `json:"y"`
 	Mute      bool   `json:"mute"`                     // без звука тревоги
+	Accent    uint32 `json:"accent,omitempty"`         // кастомный цвет (0 = пресет Theme)
+	Font      string `json:"font,omitempty"`           // шрифт интерфейса (пусто = Segoe UI)
 	SeenVer   string `json:"seen_version,omitempty"`   // о какой версии уже рассказали
 	Copies    string `json:"copies_checked,omitempty"` // exe, для которого поиск копий уже был
 }
 
-var cfg = wconfig{City: "uzh", Queue: "5.2", Layout: 1, Scale: 1, Theme: 1, PanelStyle: 0, Opacity: 100, NotifyMin: 15, X: -1, Y: -1, SeenVer: wgtVer}
+var cfg = wconfig{City: "uzh", Queue: "5.2", Layout: 1, Scale: 1, Theme: 1, Opacity: 100, NotifyMin: 15, X: -1, Y: -1, SeenVer: wgtVer}
 
 func cfgPath() string {
 	base, err := os.UserConfigDir()
@@ -54,7 +54,7 @@ func loadConfig() {
 	if c.Queue != "" {
 		cfg.Queue = c.Queue
 	}
-	if c.Layout >= 1 && c.Layout <= 6 {
+	if c.Layout >= 1 && c.Layout <= 5 {
 		cfg.Layout = c.Layout
 	}
 	if c.Scale >= 1 && c.Scale <= 5 {
@@ -62,9 +62,6 @@ func loadConfig() {
 	}
 	if c.Theme >= 1 && c.Theme <= len(palettes) {
 		cfg.Theme = c.Theme
-	}
-	if c.PanelStyle >= 0 && c.PanelStyle <= 5 {
-		cfg.PanelStyle = c.PanelStyle
 	}
 	if c.Opacity >= 40 && c.Opacity <= 100 {
 		cfg.Opacity = c.Opacity
@@ -75,6 +72,10 @@ func loadConfig() {
 	cfg.Autostart = c.Autostart
 	cfg.X, cfg.Y = c.X, c.Y
 	cfg.Copies, cfg.Mute = c.Copies, c.Mute
+	cfg.Accent = c.Accent
+	if fontFaceValid(c.Font) {
+		cfg.Font = c.Font
+	}
 	newsPending = c.SeenVer != wgtVer // настройки уже были, а версия новая — это обновление
 	cfg.SeenVer = wgtVer
 }
