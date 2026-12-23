@@ -27,7 +27,6 @@ var (
 	pReleaseDC                = user32.NewProc("ReleaseDC")
 	pTranslateMessage         = user32.NewProc("TranslateMessage")
 	pDispatchMessage          = user32.NewProc("DispatchMessageW")
-	pMsgWaitEx                = user32.NewProc("MsgWaitForMultipleObjectsEx")
 	pPostQuitMessage          = user32.NewProc("PostQuitMessage")
 	pShowWindow               = user32.NewProc("ShowWindow")
 	pSetWindowPos             = user32.NewProc("SetWindowPos")
@@ -163,9 +162,6 @@ const (
 
 	SW_HIDE           = 0
 	SW_SHOWNOACTIVATE = 4
-
-	QS_ALLINPUT         = 0x04FF // любой ввод/сообщение будит ожидание
-	MWMO_INPUTAVAILABLE = 0x0004 // вернуться сразу, если сообщение уже есть
 
 	SWP_NOSIZE     = 0x0001
 	SWP_NOMOVE     = 0x0002
