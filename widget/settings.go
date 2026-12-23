@@ -249,6 +249,10 @@ func openSettings() {
 	call(pShowWindow, settings.hwnd, 1)
 	call(pSetForegroundWin, settings.hwnd)
 
+	// Прячем сам виджет, пока открыты настройки: окно вырастает из его места,
+	// и виджет не должен торчать рядом — визуально «виджет превращается в настройки».
+	call(pShowWindow, winHwnd, SW_HIDE)
+
 	settings.anim, settings.animT, settings.animDir = true, 0, 1
 	settings.curW, settings.curH = ww, wh
 	animBlit()
@@ -305,6 +309,8 @@ func animTick() {
 			settingsBlit()
 		} else {
 			call(pShowWindow, settings.hwnd, SW_HIDE)
+			call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE) // вернуть виджет после сворачивания
+			renderWindow()
 		}
 	}
 }
@@ -536,18 +542,41 @@ func drawSettingsUI(c canvas) {
 	// разделитель
 	c.line(stPad, y-7, stW-stPad, y-7, 1, lighten(cBorder, 0.08), 110)
 
-	// нижний ряд — компактные кнопки-пилюли
+	// нижний ряд — кнопки-пилюли переменной ширины (под текст), по центру.
+	// Подписи однозначные: «Обновить график» — перезагрузить расписание сейчас,
+	// «Проверить версию» — проверить новую версию программы.
 	links := []struct {
 		s    string
 		act  int
 		exit bool
-	}{{"Обновить", aRefresh, false}, {"Обновления", aUpdate, false}, {"Ключи", aKeys, false}, {"Выход", aExit, true}}
+	}{{"Обновить график", aRefresh, false}, {"Проверить версию", aUpdate, false}, {"Ключи", aKeys, false}, {"Выход", aExit, true}}
 	n := len(links)
 	gap := 7.0
-	fw := (stW - 2*stPad - gap*float64(n-1)) / float64(n)
 	fh := 25.0
+	avail := float64(stW - 2*stPad)
+	fs, padX := 10.0, 11.0
+	var ws []float64
+	var total float64
+	for {
+		ws = ws[:0]
+		total = gap * float64(n-1)
+		for _, l := range links {
+			w := c.measure(l.s, fs, fMedium) + 2*padX
+			ws = append(ws, w)
+			total += w
+		}
+		if total <= avail || fs <= 8.5 {
+			break
+		}
+		fs -= 0.5
+		padX -= 0.5
+	}
+	x := float64(stPad) + (avail-total)/2
+	if x < float64(stPad) {
+		x = float64(stPad)
+	}
 	for i, l := range links {
-		x := stPad + float64(i)*(fw+gap)
+		fw := ws[i]
 		tc := cText
 		if l.exit {
 			c.roundGrad(x, y, fw, fh, 8, col(0x3A1620), col(0x2A1018), 255)
@@ -557,8 +586,9 @@ func drawSettingsUI(c canvas) {
 			c.roundGrad(x, y, fw, fh, 8, lighten(cTrack, 0.08), darken(cTrack, 0.04), 255)
 			c.borderA(x+0.5, y+0.5, fw-1, fh-1, 8, lighten(cBorder, 0.1), 150, 1)
 		}
-		c.text(l.s, x, y, fw, fh, 10, fMedium, tc, dtC)
+		c.text(l.s, x, y, fw, fh, fs, fMedium, tc, dtC)
 		reg(x, y, fw, fh, l.act, 0)
+		x += fw + gap
 	}
 }
 
