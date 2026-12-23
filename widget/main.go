@@ -31,7 +31,43 @@ var (
 	fetchFails     int
 	lastFetchDay   string
 	autoOn         atomic.Bool // автозагрузка включена (опрос schtasks медленный)
+
+	forceRender atomic.Bool // запросить перерисовку кадра (данные/настройки/notice сменились)
+	lastFrameSec int64      // секунда последнего кадра — курсор времени двигаем раз в секунду
+	busyLast     bool       // в прошлом кадре шла анимация (тревога/notice/перетаскивание)
 )
+
+// markDirty — попросить цикл нарисовать кадр при следующем проходе.
+func markDirty() { forceRender.Store(true) }
+
+// busyNow — что-то анимируется прямо сейчас и требует кадров подряд.
+func busyNow(now time.Time) bool {
+	if dragging || alertShow.active(now) {
+		return true
+	}
+	_, until := currentNotice()
+	return now.Before(until)
+}
+
+// needsFrame — рисовать ли кадр. В простое (мышь не над виджетом, нет тревог,
+// notice и перетаскивания) карточка статична, курсор-молния — отдельный HCURSOR,
+// поэтому перерисовка не нужна: отдаём экран и ядро. Во время анимации — каждый
+// кадр (≥60 к/с), курсор времени двигаем раз в секунду.
+func needsFrame(now time.Time) bool {
+	if forceRender.Swap(false) {
+		return true
+	}
+	b := busyNow(now)
+	if b || busyLast {
+		busyLast = b
+		return true
+	}
+	if sec := now.Unix(); sec != lastFrameSec {
+		lastFrameSec = sec
+		return true
+	}
+	return false
+}
 
 // startupBackground — операции, которые не должны задерживать показ окна
 // (запускаются в отдельной горутине сразу после создания окна).
@@ -145,10 +181,16 @@ func main() {
 		}
 		start := time.Now()
 		housekeep(start)
-		t0 := time.Now()
-		renderWindow()
-		noteFrameCost(time.Since(t0))
-		waitFrame(start)
+		if needsFrame(start) {
+			t0 := time.Now()
+			renderWindow()
+			noteFrameCost(time.Since(t0))
+		}
+		if busyNow(start) {
+			waitFrame(start) // анимация — в такт монитору, ≥60 к/с
+		} else {
+			idleWait() // простой — спим до ввода или короткого таймаута
+		}
 	}
 }
 
@@ -190,6 +232,18 @@ func frameStep(hz int, costMs float64) int {
 	period := 1000 / float64(hz)
 	step := int(math.Ceil(costMs / (0.25 * period)))
 	return max(1, min(step, hz/60))
+}
+
+// idleWait — сон в простое: поток ждёт ввода (просыпается мгновенно на клик,
+// движение мыши, таймер) или короткого таймаута. Так в простое вместо вращения
+// на частоте экрана делаем ~7 проходов/с (курсор времени — раз в секунду), а над
+// виджетом будим чаще для пульсации курсора-молнии. CPU в простое → почти ноль.
+func idleWait() {
+	timeout := uint32(150)
+	if cursorOverWidget() {
+		timeout = 30
+	}
+	call(pMsgWaitEx, 0, 0, uintptr(timeout), QS_ALLINPUT, MWMO_INPUTAVAILABLE)
 }
 
 // waitFrame ждёт обновления экрана вместе с композитором Windows.
@@ -322,6 +376,7 @@ func refresh() {
 		}
 		fetching, lastFetch, lastFetchDay = false, time.Now(), dayKey(now)
 		mu.Unlock()
+		markDirty() // данные/статус могли смениться — нарисовать кадр
 		debug.FreeOSMemory() // разбор картинки графика занимает десятки МБ — вернуть сразу
 		return
 	}

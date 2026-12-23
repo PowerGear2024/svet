@@ -56,6 +56,7 @@ func (a *alertScreen) start(ev alertEvent, now time.Time) {
 		a.old = a.lay
 	}
 	a.ev, a.begin, a.end, a.lay = ev, now, now.Add(ev.hold()), layers{}
+	markDirty() // тревога началась — показать немедленно
 	if (ev.level == levelRed || ev.level == levelYellow) && !cfgCopy().Mute {
 		playSiren()
 	}
@@ -68,6 +69,7 @@ func (a *alertScreen) dismiss(now time.Time) bool {
 	}
 	a.end = now
 	stopSound()
+	markDirty() // закрытие по щелчку — перерисовать сразу
 	return true
 }
 

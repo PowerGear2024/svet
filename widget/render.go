@@ -47,6 +47,7 @@ func setNotice(s string) {
 	notice = s
 	noticeUntil = time.Now().Add(4 * time.Second)
 	noticeMu.Unlock()
+	markDirty()
 }
 
 func currentNotice() (string, time.Time) {
