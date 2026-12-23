@@ -56,8 +56,52 @@ func drawThemeCard(c canvas, w, h float64) {
 	case lookTechno:
 		c.roundA(0, 0, w, h, cardRadius, 0x0B1012, 255)
 		c.borderA(0.7, 0.7, w-1.4, h-1.4, cardRadius, 0x243033, 255, 1)
-		c.glow(1.5, h*0.5, h*0.42, 0x2EE6C6, 36)
-		c.line(1.4, cardRadius, 1.4, h-cardRadius, 2.2, 0x3EE0C4, 210)
+		technoEdge(c, w, h)
+	}
+}
+
+// technoEdge — бирюзовая кромка по левому краю: дуга заходит в верхний и
+// нижний левые углы и мягко гаснет в тонкой тёмной рамке.
+func technoEdge(c canvas, w, h float64) {
+	r := cardRadius
+	if r < 6 {
+		r = 6
+	}
+	inset := 1.35
+	rr := r - inset
+	if rr < 3 {
+		rr = 3
+	}
+	cx, cyTop, cyBot := inset+rr, inset+rr, h-inset-rr
+	passes := []struct {
+		width float64
+		a     uint8
+		cl    col
+	}{
+		{13.0, 26, 0x1ED8BE},
+		{8.0, 48, 0x2EE6C6},
+		{4.4, 92, 0x3EE0C4},
+		{2.25, 220, 0x5AF0D6},
+		{1.15, 240, 0xD4FFF6},
+	}
+	for _, p := range passes {
+		// верхний левый угол: от левой стороны к верхней
+		c.arc(cx, cyTop, rr, 180, 90, p.width, p.cl, p.a)
+		if cyBot-cyTop > 1 {
+			c.line(inset, cyTop, inset, cyBot, p.width, p.cl, p.a)
+		}
+		// нижний левый угол: от нижней стороны к левой
+		c.arc(cx, cyBot, rr, 90, 90, p.width, p.cl, p.a)
+	}
+	// короткое затухание вдоль верха и низа, чтобы свечение не обрывалось
+	fade := math.Min(26, w*0.12)
+	for i := 0; i < 8; i++ {
+		t := float64(i) / 8
+		a := uint8(90 * (1 - t))
+		x0 := inset + rr + fade*t
+		x1 := inset + rr + fade*(t+1.0/8)
+		c.line(x0, inset, x1, inset, 1.5, 0x3EE0C4, a)
+		c.line(x0, h-inset, x1, h-inset, 1.5, 0x3EE0C4, a)
 	}
 }
 
@@ -67,9 +111,15 @@ func themePanelPillW(c canvas, text string) float64 {
 		return 16 + c.measure(text, 13, fSemibold) + 8
 	case lookMinimal:
 		return 14 + c.measure(text, 11, fSemibold) + 4
+	case lookTechno:
+		return technoPillW(c, themeStatusText(text))
 	default:
 		return panelPillW(c, text)
 	}
+}
+
+func technoPillW(c canvas, text string) float64 {
+	return 9*2 + c.measure(text, 11, fSemibold)
 }
 
 func drawThemePill(c canvas, x, y float64, text string, cl col) float64 {
@@ -92,14 +142,16 @@ func drawThemePill(c canvas, x, y float64, text string, cl col) float64 {
 		c.text(text, x+12, y, bw-12, 22, 11, fSemibold, cMuted, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
 		return bw
 	case lookTechno:
-		h, pad := 28.0, 12.0
-		bw := 18 + c.measure(text, 12, fSemibold) + pad
+		h, pad := 24.0, 9.0
+		bw := technoPillW(c, text)
 		if probe != nil {
 			probe("pill", x, y, bw, h)
 		}
-		c.roundA(x, y, bw, h, h/2, 0x0B1012, 230)
-		c.borderA(x+0.6, y+0.6, bw-1.2, h-1.2, h/2, cl, 240, 1.4)
-		c.text(text, x+pad, y, bw-pad*1.4, h, 12, fSemibold, cl, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
+		c.glow(x+bw/2, y+h/2, bw*0.46, cl, 42)
+		c.roundA(x, y, bw, h, h/2, 0x0B1012, 235)
+		c.borderA(x-0.8, y-0.8, bw+1.6, h+1.6, h/2+0.8, cl, 58, 2.6)
+		c.borderA(x+0.55, y+0.55, bw-1.1, h-1.1, h/2, cl, 245, 1.25)
+		c.text(text, x+pad, y, bw-pad*2, h, 11, fSemibold, cl, DT_CENTER|DT_SINGLELINE|DT_VCENTER)
 		return bw
 	}
 	return panelPill(c, x, y, text, cl)
@@ -200,24 +252,58 @@ func drawRuler(c canvas, x, y, w, h float64, v view) {
 
 func drawLED(c canvas, x, y, w, h float64, v view) {
 	const n = 24
-	gap := math.Max(1.4, w*0.012)
+	gap := math.Max(0.75, w*0.0048)
 	bw := (w - gap*float64(n-1)) / float64(n)
-	rad := bw * 0.45
+	bh := h * 0.70
+	if bh < 11 {
+		bh = h * 0.74
+	}
+	by := y + (h-bh)/2
+	// скруглённый кирпич, не капсула: радиус заметно меньше половины ширины
+	rad := math.Min(bw*0.28, bh*0.22)
+	if rad < 1.4 {
+		rad = 1.4
+	}
+	tone := func(i int) col {
+		cl := hourTone(v, i)
+		if cl == tOn {
+			cl = 0x2AF6D6
+		} else if cl == tOff {
+			cl = 0xFF9E2E
+		}
+		if v.hasData && float64((i+1)*60) <= v.now {
+			cl = darken(cl, 0.10)
+		}
+		return cl
+	}
+	// мягкое свечение группы одинаковых сегментов
+	if v.hasData {
+		i := 0
+		for i < n {
+			cl := tone(i)
+			j := i + 1
+			for j < n && tone(j) == cl {
+				j++
+			}
+			x0 := x + float64(i)*(bw+gap)
+			x1 := x + float64(j-1)*(bw+gap) + bw
+			c.roundA(x0-3.0, by-3.2, x1-x0+6.0, bh+6.4, rad+3.0, cl, 52)
+			c.roundA(x0-1.4, by-1.6, x1-x0+2.8, bh+3.2, rad+1.5, cl, 38)
+			i = j
+		}
+	}
 	for i := 0; i < n; i++ {
 		bx := x + float64(i)*(bw+gap)
-		cl := hourTone(v, i)
-		if v.hasData && float64((i+1)*60) <= v.now {
-			cl = darken(cl, 0.28)
-		}
-		c.roundA(bx, y+1.2, bw, h, rad, 0x000000, 70)
-		c.roundGrad(bx, y, bw, h, rad, lighten(cl, 0.22), darken(cl, 0.08), 255)
-		c.roundA(bx+bw*0.22, y+h*0.12, bw*0.5, h*0.22, rad*0.4, 0xFFFFFF, 70)
+		cl := tone(i)
+		c.roundA(bx, by, bw, bh, rad, cl, 255)
 	}
 	if v.hasData {
 		nx := x + w*v.now/1440
-		c.line(nx, y-3, nx, y+h+2, 1.7, 0xFFFFFF, 245)
-		c.circleA(nx, y+h+4.2, 2.3, 0xFFFFFF, 255)
-		curMark = nowMark{nx, y + h/2, true}
+		c.glow(nx, by+bh*0.42, 8.2, 0xFFFFFF, 86)
+		c.line(nx, by-5.0, nx, by+bh+2.4, 2.05, 0xFFFFFF, 255)
+		c.circleA(nx, by+bh+5.0, 2.85, 0xFFFFFF, 255)
+		c.circleA(nx, by+bh+5.0, 1.35, 0xFFFFFF, 255)
+		curMark = nowMark{nx, by + bh/2, true}
 	}
 }
 

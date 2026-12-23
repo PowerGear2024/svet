@@ -30,7 +30,9 @@ func drawPanelBg(c canvas, w, h float64, style int) {
 		neonEdgeSweep(c, w, h, 0x5EC8FF, 0x3AA6FF, 0x9FE0FF)
 	case 5: // часы-кольцо
 		c.roundGrad(0, 0, w, h, cardRadius, 0x0C121C, 0x06080E, 255)
-		c.glow(108, 108, 118, 0x3A6CFF, 22)
+		c.glow(104, 106, 168, 0x3A78FF, 62)
+		c.glow(104, 106, 142, 0x6A62FF, 44)
+		c.glow(104, 106, 118, 0x2FD0FF, 34)
 		neonEdgeSweep(c, w, h, 0x4AA8FF, 0x3A7CFF, 0x7AB8FF)
 	default: // 0 — неон: ярче слева, синий → бирюза → зелёный
 		c.roundGrad(0, 0, w, h, cardRadius, 0x0B121C, 0x05080E, 255)
@@ -259,6 +261,8 @@ func duskCityScene(c canvas, w, h float64) {
 	// затемнение слева и полосы шкалы, чтобы текст, столбики и подписи читались
 	c.roundA(0, h*0.20, w*0.62, h*0.32, 0, 0x10081E, 78)
 	c.roundA(0, h*0.48, w, h*0.22, 0, 0x0C0818, 188)
+	// низ под карточкой очереди: окна не должны рябить по её кромке
+	c.roundA(0, h*0.70, w, h*0.30, 0, 0x0A0616, 150)
 }
 
 // drawStormBolt — ветвистая молния вдоль правого края, вне шкалы и списка.

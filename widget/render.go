@@ -1112,8 +1112,12 @@ func barsCard(c canvas, w float64, v view, title, status string, size float64, f
 		ix := drawWxChip(c, v, w-p, 54, 28, 17) // погода справа от отсчёта
 		bvW = ix - 10 - p
 	}
-	c.textDisplay(themeBig(v), p, 36, bvW, 34, 26, fBold, cText, DT_LEFT|DT_SINGLELINE)
-	c.textFit(nextEventText(v), p, 70, w-2*p, 17, 12.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	big, boxH, subY := 26.0, 34.0, 70.0
+	if themeLook() == lookTechno {
+		big, boxH, subY = 30, 36, 73
+	}
+	c.textDisplay(themeBig(v), p, 36, bvW, boxH, big, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textFit(nextEventText(v), p, subY, w-2*p, 17, 12.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 	if classicLook() {
 		panelBars(c, p, 93, w-2*p, 24, v)
 	} else {
@@ -1184,8 +1188,12 @@ func layoutMini(c canvas, w, h float64, v view) {
 		ix := drawWxChip(c, v, w-p-13, py+17, 26, 16) // погода в углу панели
 		bvW = ix - 8 - ip
 	}
-	c.textDisplay(themeBig(v), ip, py+4, bvW, 32, 24, fBold, cText, DT_LEFT|DT_SINGLELINE)
-	c.textFit(nextEventText(v), ip, py+36, w-2*ip, 17, 12.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	big := 24.0
+	if themeLook() == lookTechno {
+		big = 28
+	}
+	c.textDisplay(themeBig(v), ip, py+3, bvW, 34, big, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	c.textFit(nextEventText(v), ip, py+37, w-2*ip, 17, 12.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 	if classicLook() {
 		panelBars(c, ip, py+58, w-2*ip, 24, v)
 	} else {
@@ -1359,10 +1367,14 @@ func hourLabelsAtS(c canvas, x, y, w, size float64, v view, hours []int) {
 	for _, hh := range hours {
 		lx := x + w*float64(hh)/24
 		cl := cMuted
-		if v.hasData && hh < 24 && hh < nowH {
+		weight := fRegular
+		if themeLook() == lookMinimal {
+			cl = 0xF0F0EC
+			weight = fMedium
+		} else if v.hasData && hh < 24 && hh < nowH {
 			cl = darken(cMuted, 0.28)
 		}
-		c.textFit(hh2(hh), lx-14, y, 28, size+4, size, fRegular, cl, DT_CENTER|DT_SINGLELINE)
+		c.textFit(hh2(hh), lx-14, y, 28, size+4, size, weight, cl, DT_CENTER|DT_SINGLELINE)
 	}
 }
 
@@ -1411,8 +1423,16 @@ func layoutPanel(c canvas, w, h float64, v view) {
 	// Отсчёт до события
 	cyr := 152.0
 	wxClockGlyph(c, p+13, cyr+23, 13, cAmber)
-	c.textDisplay(themeBig(v), p+36, cyr, R-(p+36), 36, 30, fBold, cText, DT_LEFT|DT_SINGLELINE)
-	c.textFit(nextEventText(v), p+36, cyr+36, R-(p+36), 18, 14, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	big := 30.0
+	if themeLook() == lookTechno {
+		big = 34
+	}
+	c.textDisplay(themeBig(v), p+36, cyr, R-(p+36), 38, big, fBold, cText, DT_LEFT|DT_SINGLELINE)
+	subY := cyr + 36
+	if themeLook() == lookTechno {
+		subY = cyr + 43
+	}
+	c.textFit(nextEventText(v), p+36, subY, R-(p+36), 18, 14, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 
 	// Шкала по часам
 	by := 228.0
@@ -1499,7 +1519,13 @@ func panelQueue(c canvas, w, h, qpY float64, v view) {
 		rim = 0x4AA8FF
 		c.glow(w*0.5, qpY+qpH*0.55, w*0.42, 0x3A7CFF, 22)
 	}
-	c.borderA(p+0.4, qpY+0.4, w-2*p-0.8, qpH-0.8, 15, rim, 210, 1.2)
+	if classicLook() && activePanelStyle() == 3 {
+		// сплошная светлая кромка: окна города не должны рвать контур
+		rim = 0xD2B8FF
+		c.borderA(p+0.5, qpY+0.5, w-2*p-1.0, qpH-1.0, 15, rim, 255, 1.45)
+	} else {
+		c.borderA(p+0.4, qpY+0.4, w-2*p-0.8, qpH-0.8, 15, rim, 210, 1.2)
+	}
 	wxListGlyph(c, p+19, qpY+19, 6.5, cMuted)
 	c.textFit("Очередь отключений", p+38, qpY+7, w-2*p-38-28, 20, 14.5, fSemibold, cText, DT_LEFT|DT_SINGLELINE)
 	wxChevron(c, R-16, qpY+19, 6.5, cMuted)
@@ -1553,9 +1579,10 @@ func layoutPanelRing(c canvas, w, h float64, v view) {
 
 // ringClock — большое яркое неоновое кольцо (голубой→фиолетовый) для часов.
 func ringClock(c canvas, cx, cy, r float64) {
-	c.glow(cx, cy, r*1.38, 0x4A7BFF, 52)
-	c.glow(cx-r*0.35, cy+r*0.2, r*0.78, 0x7A5CFF, 36)
-	c.glow(cx+r*0.4, cy-r*0.25, r*0.72, 0x2FD0FF, 38)
+	c.glow(cx, cy, r*1.78, 0x3A78FF, 78)
+	c.glow(cx, cy, r*1.52, 0x6A5CFF, 56)
+	c.glow(cx-r*0.35, cy+r*0.2, r*0.96, 0x7A5CFF, 52)
+	c.glow(cx+r*0.4, cy-r*0.25, r*0.90, 0x2FD0FF, 58)
 	c.circleA(cx, cy, r-8, 0x070B12, 230)
 	c.arc(cx, cy, r, 130, 200, 11, 0x2FB6FF, 255)
 	c.arc(cx, cy, r, -70, 200, 11, 0x9A6BF5, 255)
