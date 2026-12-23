@@ -77,6 +77,7 @@ func main() {
 
 	gdipStart()
 	loadConfig()
+	uiFace = fontFace(cfg.Font)
 	newsAfter = time.Now().Add(4 * time.Second)
 	if newsPending {
 		saveConfig() // рассказываем один раз, даже если виджет сразу закроют
@@ -413,7 +414,7 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case WM_RBUTTONUP:
-		showMenu(hwnd)
+		openSettings()
 		return 0
 	case WM_COMMAND:
 		onCommand(int(wParam & 0xffff))

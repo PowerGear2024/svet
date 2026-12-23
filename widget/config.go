@@ -23,6 +23,8 @@ type wconfig struct {
 	X         int    `json:"x"` // <0 — позиция по умолчанию
 	Y         int    `json:"y"`
 	Mute      bool   `json:"mute"`                     // без звука тревоги
+	Accent    uint32 `json:"accent,omitempty"`         // кастомный цвет (0 = пресет Theme)
+	Font      string `json:"font,omitempty"`           // шрифт интерфейса (пусто = Segoe UI)
 	SeenVer   string `json:"seen_version,omitempty"`   // о какой версии уже рассказали
 	Copies    string `json:"copies_checked,omitempty"` // exe, для которого поиск копий уже был
 }
@@ -70,6 +72,10 @@ func loadConfig() {
 	cfg.Autostart = c.Autostart
 	cfg.X, cfg.Y = c.X, c.Y
 	cfg.Copies, cfg.Mute = c.Copies, c.Mute
+	cfg.Accent = c.Accent
+	if fontFaceValid(c.Font) {
+		cfg.Font = c.Font
+	}
 	newsPending = c.SeenVer != wgtVer // настройки уже были, а версия новая — это обновление
 	cfg.SeenVer = wgtVer
 }

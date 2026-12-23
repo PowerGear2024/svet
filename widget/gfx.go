@@ -232,7 +232,33 @@ func (c canvas) polyFill(pts []pointF, cl col, a uint8) {
 
 var fonts = map[string]uintptr{}
 
-const uiFace = "Segoe UI"
+var uiFace = "Segoe UI" // шрифт всего интерфейса; меняется в настройках
+
+// fontChoices — шрифты на выбор (есть во всех Windows 10/11).
+var fontChoices = []struct{ name, face string }{
+	{"Segoe UI", "Segoe UI"},
+	{"Bahnschrift", "Bahnschrift"},
+	{"Candara", "Candara"},
+	{"Corbel", "Corbel"},
+	{"Franklin", "Franklin Gothic Medium"},
+}
+
+func fontFaceValid(face string) bool {
+	for _, f := range fontChoices {
+		if f.face == face {
+			return true
+		}
+	}
+	return false
+}
+
+// fontFace возвращает корректное имя шрифта (пусто/неизвестно → Segoe UI).
+func fontFace(face string) string {
+	if fontFaceValid(face) {
+		return face
+	}
+	return "Segoe UI"
+}
 
 func font(face string, size float64, weight int) uintptr {
 	k := fmt.Sprintf("%s/%.1f/%d", face, size, weight)
