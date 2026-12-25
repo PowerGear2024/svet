@@ -52,7 +52,7 @@ const (
 // логические размеры окна и сетки (компактно, но читабельно)
 const (
 	stW    = 392.0
-	stH    = 526.0
+	stH    = 558.0 // +1 ряд тумблеров («Спокойный фон»)
 	stPad  = 16.0
 	ctrlW  = 194.0
 	rowH   = 26.0
@@ -76,6 +76,7 @@ const (
 	aRandom
 	aAutostart
 	aSound
+	aCalmBg
 	aRefresh
 	aUpdate
 	aKeys
@@ -526,6 +527,8 @@ func drawSettingsUI(c canvas) {
 	drawToggle(c, y, "Автозагрузка", p.Autostart, aAutostart)
 	y += rowGap
 	drawToggle(c, y, "Звук тревоги", !p.Mute, aSound)
+	y += rowGap
+	drawToggle(c, y, "Спокойный фон", p.CalmBg, aCalmBg)
 	y += rowGap + 6
 
 	bw := stW - 2*stPad
@@ -959,6 +962,8 @@ func settingsDo(act, arg int) {
 		settings.pending.Autostart = !settings.pending.Autostart
 	case aSound:
 		settings.pending.Mute = !settings.pending.Mute
+	case aCalmBg:
+		settings.pending.CalmBg = !settings.pending.CalmBg
 	case aRefresh:
 		go refresh()
 		return
@@ -982,6 +987,7 @@ func settingsApply() {
 	cfg.City, cfg.Queue = p.City, p.Queue
 	cfg.Layout, cfg.Theme, cfg.Opacity, cfg.NotifyMin = p.Layout, p.Theme, p.Opacity, p.NotifyMin
 	cfg.Font, cfg.Mute, cfg.Accent = p.Font, p.Mute, p.Accent
+	cfg.CalmBg, calmBg = p.CalmBg, p.CalmBg
 	if changedCity {
 		sched = scheds[cfg.City]
 		fetchOK, fetchFails = false, 0

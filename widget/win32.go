@@ -22,6 +22,7 @@ var (
 	pDefWindowProc            = user32.NewProc("DefWindowProcW")
 	pGetMessage               = user32.NewProc("GetMessageW")
 	pPeekMessage              = user32.NewProc("PeekMessageW")
+	pMsgWaitEx                = user32.NewProc("MsgWaitForMultipleObjectsEx")
 	pKillTimer                = user32.NewProc("KillTimer")
 	pGetDC                    = user32.NewProc("GetDC")
 	pReleaseDC                = user32.NewProc("ReleaseDC")
@@ -163,6 +164,9 @@ const (
 
 	SW_HIDE           = 0
 	SW_SHOWNOACTIVATE = 4
+
+	QS_ALLINPUT         = 0x04FF // любой ввод/сообщение будит ожидание
+	MWMO_INPUTAVAILABLE = 0x0004 // вернуться сразу, если сообщение уже есть
 
 	SWP_NOSIZE     = 0x0001
 	SWP_NOMOVE     = 0x0002

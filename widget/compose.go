@@ -205,7 +205,13 @@ func (l *layers) blend(s *surf, sp sprite, front bool) {
 }
 
 // composeFrame собирает кадр для момента t (секунды).
+// calmBg — спокойный фон: живые огоньки замирают, виджет простаивает (ниже CPU).
+var calmBg bool
+
 func composeFrame(s *surf, t float64) {
+	if calmBg {
+		t = 0 // огоньки и «дыхание» маркера замирают — кадр становится неподвижным
+	}
 	if key := currentKey(s.w, s.h); !lay.ok || lay.key != key {
 		lay.rebuild(s, key)
 	}

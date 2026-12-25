@@ -150,8 +150,28 @@ func main() {
 		t0 := time.Now()
 		renderWindow()
 		noteFrameCost(time.Since(t0))
-		waitFrame(start)
+		if calmBg && !widgetBusy(start) {
+			idleWait() // спокойный фон и ничего не движется — спим до ввода/таймаута
+		} else {
+			waitFrame(start) // живой фон или анимация — в такт монитору, ≥60 к/с
+		}
 	}
+}
+
+// widgetBusy — что-то движется и требует плавной перерисовки: перетаскивание,
+// курсор над виджетом (анимация молнии), тревога или всплывающее уведомление.
+func widgetBusy(now time.Time) bool {
+	if dragging || cursorOverWidget() || alertShow.active(now) {
+		return true
+	}
+	_, until := currentNotice()
+	return now.Before(until)
+}
+
+// idleWait — сон в простое: поток ждёт ввода (клик, движение мыши, таймер) или
+// короткого таймаута (~7 проходов/с хватает, чтобы вовремя сменить минуту).
+func idleWait() {
+	call(pMsgWaitEx, 0, 0, 150, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
 }
 
 // ---------- частота кадров ----------

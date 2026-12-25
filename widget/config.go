@@ -23,6 +23,7 @@ type wconfig struct {
 	X         int    `json:"x"` // <0 — позиция по умолчанию
 	Y         int    `json:"y"`
 	Mute      bool   `json:"mute"`                     // без звука тревоги
+	CalmBg    bool   `json:"calm_bg,omitempty"`        // спокойный фон: огоньки замирают, ниже нагрузка на CPU
 	Accent    uint32 `json:"accent,omitempty"`         // кастомный цвет (0 = пресет Theme)
 	Font      string `json:"font,omitempty"`           // шрифт интерфейса (пусто = Segoe UI)
 	SeenVer   string `json:"seen_version,omitempty"`   // о какой версии уже рассказали
@@ -73,6 +74,7 @@ func loadConfig() {
 	cfg.Autostart = c.Autostart
 	cfg.X, cfg.Y = c.X, c.Y
 	cfg.Copies, cfg.Mute = c.Copies, c.Mute
+	cfg.CalmBg, calmBg = c.CalmBg, c.CalmBg
 	cfg.Accent = c.Accent
 	if fontFaceValid(c.Font) {
 		cfg.Font = c.Font
