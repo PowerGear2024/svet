@@ -147,13 +147,19 @@ func main() {
 		}
 		start := time.Now()
 		housekeep(start)
+		if settings.anim {
+			animTick() // морфинг открытия/закрытия настроек — в такт монитору, плавно
+		}
 		t0 := time.Now()
 		renderWindow()
 		noteFrameCost(time.Since(t0))
-		if calmBg && !widgetBusy(start) {
-			idleWait() // спокойный фон и ничего не движется — спим до ввода/таймаута
-		} else {
-			waitFrame(start) // живой фон или анимация — в такт монитору, ≥60 к/с
+		switch {
+		case settings.anim:
+			waitFrame(start) // морфинг настроек — плавно, в такт монитору
+		case widgetHidden || (calmBg && !widgetBusy(start)):
+			idleWait() // настройки открыты и статичны, либо спокойный фон в простое — спим
+		default:
+			waitFrame(start) // живой фон — в такт монитору, ≥60 к/с
 		}
 	}
 }

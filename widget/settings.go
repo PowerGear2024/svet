@@ -8,6 +8,7 @@ package main
 import (
 	"math"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -112,6 +113,7 @@ var settings struct {
 	anim           bool
 	animT          float64
 	animDir        int
+	animLast       time.Time // время прошлого кадра анимации (для шага по времени)
 	sx, sy, sw, sh int // стартовый прямоугольник (виджет)
 	ex, ey         int // конечная позиция панели
 	ssurf          *surf
@@ -220,24 +222,24 @@ func openSettings() {
 		return
 	}
 
-	// старт — прямоугольник виджета; конец — панель, выросшая из его центра
+	// старт — прямоугольник виджета; конец — панель, выросшая из его центра.
+	// Держим панель в рабочей области монитора, чтобы не налезать на панель задач.
 	wx, wy, ww, wh := widgetScreenRect()
-	sw := int(call(pGetSysMetricsS, 0))
-	sh := int(call(pGetSysMetricsS, 1))
+	wa := workAreaAt(wx+ww/2, wy+wh/2)
 	gap := S(6)
 	ex := wx + ww/2 - settings.pw/2
 	ey := wy + wh/2 - settings.ph/2
-	if ex+settings.pw > sw {
-		ex = sw - settings.pw - gap
+	if ex+settings.pw > int(wa.Right)-gap {
+		ex = int(wa.Right) - settings.pw - gap
 	}
-	if ex < gap {
-		ex = gap
+	if ex < int(wa.Left)+gap {
+		ex = int(wa.Left) + gap
 	}
-	if ey+settings.ph > sh {
-		ey = sh - settings.ph - gap
+	if ey+settings.ph > int(wa.Bottom)-gap {
+		ey = int(wa.Bottom) - settings.ph - gap
 	}
-	if ey < gap {
-		ey = gap
+	if ey < int(wa.Top)+gap {
+		ey = int(wa.Top) + gap
 	}
 	settings.sx, settings.sy, settings.sw, settings.sh = wx, wy, ww, wh
 	settings.ex, settings.ey = ex, ey
@@ -254,11 +256,12 @@ func openSettings() {
 	// и виджет не должен торчать рядом — визуально «виджет превращается в настройки».
 	call(pShowWindow, winHwnd, SW_HIDE)
 	widgetHidden = true // прячем и парящую тень вместе с виджетом
+	syncShadow(time.Now())
 
 	settings.anim, settings.animT, settings.animDir = true, 0, 1
+	settings.animLast = time.Now()
 	settings.curW, settings.curH = ww, wh
-	animBlit()
-	call(pSetTimerS, settings.hwnd, animID, 16, 0)
+	animBlit() // анимацию ведёт главный цикл в такт монитору (плавно, без рывков WM_TIMER)
 }
 
 func closeSettings() {
@@ -269,17 +272,27 @@ func closeSettings() {
 		return
 	}
 	settings.anim, settings.animT, settings.animDir = true, 1, -1
+	settings.animLast = time.Now()
 	call(pSetWindowRgn, settings.hwnd, 0, 1) // убрать скругление на время сворачивания
-	call(pSetTimerS, settings.hwnd, animID, 15, 0)
 }
 
 func lerpI(a, b int, t float64) int { return a + int(float64(b-a)*t+0.5) }
 
 func easeOut(t float64) float64 { u := 1 - t; return 1 - u*u*u }
 
+// settAnimDur — длительность открытия/закрытия настроек, сек.
+const settAnimDur = 0.19
+
+// animTick — один кадр морфинга, по времени (ведётся главным циклом в такт
+// монитору), поэтому движение плавное при любой частоте кадров.
 func animTick() {
-	step := 0.085
-	settings.animT += float64(settings.animDir) * step
+	now := time.Now()
+	dt := now.Sub(settings.animLast).Seconds()
+	settings.animLast = now
+	if dt <= 0 || dt > 0.1 {
+		dt = 1.0 / 60 // первый кадр или скачок — берём типовой шаг
+	}
+	settings.animT += float64(settings.animDir) * dt / settAnimDur
 	done := false
 	if settings.animT >= 1 {
 		settings.animT, done = 1, settings.animDir > 0
@@ -301,7 +314,6 @@ func animTick() {
 	settings.curW, settings.curH = cw, ch
 	animBlit()
 	if done {
-		call(pKillTimerS, settings.hwnd, animID)
 		settings.anim = false
 		if settings.animDir > 0 {
 			settings.curW, settings.curH = settings.pw, settings.ph
@@ -866,10 +878,7 @@ func setOpacityFromX(x int) {
 func settingsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case wmTimerS:
-		if settings.anim {
-			animTick()
-		}
-		return 0
+		return 0 // анимацию ведёт главный цикл (vsync), таймер больше не используется
 	case WM_LBUTTONDN:
 		if settings.anim {
 			return 0

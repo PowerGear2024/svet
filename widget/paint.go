@@ -113,8 +113,8 @@ var (
 )
 
 func renderWindow() {
-	if winHwnd == 0 {
-		return
+	if winHwnd == 0 || widgetHidden {
+		return // виджет скрыт (открыты настройки) — не тратим кадры на него
 	}
 	now, r := time.Now(), widgetRect()
 	t := float64(now.UnixNano()%(1e9*86400)) / 1e9
