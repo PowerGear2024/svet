@@ -252,11 +252,9 @@ func openSettings() {
 	call(pShowWindow, settings.hwnd, 1)
 	call(pSetForegroundWin, settings.hwnd)
 
-	// Прячем сам виджет, пока открыты настройки: окно вырастает из его места,
-	// и виджет не должен торчать рядом — визуально «виджет превращается в настройки».
-	call(pShowWindow, winHwnd, SW_HIDE)
-	widgetHidden = true // прячем и парящую тень вместе с виджетом
-	syncShadow(time.Now())
+	// Виджет НЕ прячем сразу: он остаётся на месте и плавно угасает (кроссфейд),
+	// пока настройки вырастают из его центра. Прячем его, когда морфинг завершён.
+	widgetMorphAlpha = 1.0
 
 	settings.anim, settings.animT, settings.animDir = true, 0, 1
 	settings.animLast = time.Now()
@@ -273,6 +271,9 @@ func closeSettings() {
 	}
 	settings.anim, settings.animT, settings.animDir = true, 1, -1
 	settings.animLast = time.Now()
+	widgetMorphAlpha = 0.0 // виджет появится из прозрачности, проявляясь по мере сворачивания
+	widgetHidden = false
+	call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
 	call(pSetWindowRgn, settings.hwnd, 0, 1) // убрать скругление на время сворачивания
 }
 
@@ -280,8 +281,18 @@ func lerpI(a, b int, t float64) int { return a + int(float64(b-a)*t+0.5) }
 
 func easeOut(t float64) float64 { u := 1 - t; return 1 - u*u*u }
 
-// settAnimDur — длительность открытия/закрытия настроек, сек.
-const settAnimDur = 0.19
+// easeInOut — мягкий старт и мягкое торможение (smoothstep-подобная кривая),
+// морфинг ощущается спокойнее быстрого easeOut.
+func easeInOut(t float64) float64 {
+	if t < 0.5 {
+		return 4 * t * t * t
+	}
+	u := -2*t + 2
+	return 1 - u*u*u/2
+}
+
+// settAnimDur — длительность открытия/закрытия настроек, сек (помедленнее — плавнее).
+const settAnimDur = 0.5
 
 // animTick — один кадр морфинга, по времени (ведётся главным циклом в такт
 // монитору), поэтому движение плавное при любой частоте кадров.
@@ -300,7 +311,7 @@ func animTick() {
 	if settings.animT <= 0 {
 		settings.animT, done = 0, settings.animDir < 0
 	}
-	t := easeOut(settings.animT)
+	t := easeInOut(settings.animT)
 	cx := lerpI(settings.sx, settings.ex, t)
 	cy := lerpI(settings.sy, settings.ey, t)
 	cw := lerpI(settings.sw, settings.pw, t)
@@ -309,6 +320,9 @@ func animTick() {
 	if al > 255 {
 		al = 255
 	}
+	// Кроссфейд: виджет угасает чуть раньше, чем панель настроек наливается
+	// непрозрачностью, чтобы график не просвечивал сквозь полупрозрачную панель.
+	widgetMorphAlpha = clamp01(1 - 1.4*t)
 	call(pSetLayeredAttr, settings.hwnd, 0, uintptr(al), lwaAlpha)
 	call(pSetWindowPos, settings.hwnd, HWND_TOPMOST, uintptr(cx), uintptr(cy), uintptr(cw), uintptr(ch), SWP_NOACTIVATE)
 	settings.curW, settings.curH = cw, ch
@@ -316,6 +330,11 @@ func animTick() {
 	if done {
 		settings.anim = false
 		if settings.animDir > 0 {
+			// Морфинг открытия завершён: прячем виджет и тень, панель — на место.
+			call(pShowWindow, winHwnd, SW_HIDE)
+			widgetHidden = true
+			widgetMorphAlpha = 1.0
+			syncShadow(time.Now())
 			settings.curW, settings.curH = settings.pw, settings.ph
 			call(pSetLayeredAttr, settings.hwnd, 0, 255, lwaAlpha)
 			call(pSetWindowPos, settings.hwnd, HWND_TOPMOST, uintptr(settings.ex), uintptr(settings.ey), uintptr(settings.pw), uintptr(settings.ph), SWP_NOACTIVATE)
@@ -323,9 +342,10 @@ func animTick() {
 			settingsBlit()
 		} else {
 			call(pShowWindow, settings.hwnd, SW_HIDE)
-			call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE) // вернуть виджет после сворачивания
-			widgetHidden = false                          // и парящую тень
-			renderWindow()
+			widgetHidden = false
+			widgetMorphAlpha = 1.0 // виджет снова полностью виден
+			call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
+			renderWindow() // вернуть виджет и парящую тень
 		}
 	}
 }
@@ -337,18 +357,43 @@ func renderSettingsSurf() {
 	scale *= sScale
 	defer func() { scale = savedScale }()
 
+	// Фон панели — в стиле выбираемой темы виджета, чтобы настройки выглядели
+	// как разросшийся виджет, а не отдельное окно.
+	mu.Lock()
+	savedCfg := cfg
+	cfg = settings.pending
+	mu.Unlock()
+	applyTheme()
+
 	settings.ssurf = newLocalSurf(settings.ssurf, settings.pw, settings.ph)
 	s := settings.ssurf
 	settings.ctls = settings.ctls[:0]
-	fillRGB(s, 0x12, 0x16, 0x20)
+	bg := darken(tBg, 0.12) // тёмная база (углы — в цвет темы)
+	fillRGB(s, byte(bg>>16), byte(bg>>8), byte(bg))
 	c := newCanvas(s.dc)
+	drawSettingsPanelBg(c, stW, stH)
 	drawSettingsUI(c)
 	if settings.openField >= 0 {
 		drawDropOverlay(c)
 	}
 	c.done()
 	call(pGdiFlush)
+
+	mu.Lock()
+	cfg = savedCfg
+	mu.Unlock()
+	applyTheme()
+
 	drawPreviewInto(s)
+}
+
+// drawSettingsPanelBg — фон панели настроек как карточка виджета: градиент темы,
+// верхний блик и кромка. Углы скругляются регионом окна (S(16)).
+func drawSettingsPanelBg(c canvas, w, h float64) {
+	c.roundGrad(0, 0, w, h, 16, lighten(tBg, 0.18), darken(tBg, 0.10), 255)
+	c.roundA(3, 2.5, w-6, h*0.10, 13, 0xFFFFFF, 12) // мягкий верхний блик
+	c.line(16, 1.4, w-16, 1.4, 1.2, lighten(tBg, 0.42), 110)
+	c.borderA(0.7, 0.7, w-1.4, h-1.4, 16, lighten(cBorder, 0.14), 255, 1.1)
 }
 
 // settingsRender — перерисовать содержимое и показать (когда не анимируем).

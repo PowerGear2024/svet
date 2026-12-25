@@ -158,7 +158,7 @@ func syncShadow(now time.Time) {
 	if shadowHwnd == 0 {
 		return
 	}
-	if widgetHidden || alertShow.active(now) {
+	if widgetHidden || settings.anim || alertShow.active(now) {
 		if shadowShown {
 			call(pShowWindow, shadowHwnd, SW_HIDE)
 			shadowShown = false

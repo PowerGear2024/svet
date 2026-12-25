@@ -110,6 +110,12 @@ var (
 	winX, winY int // экранные координаты левого верхнего угла
 	winW, winH int // размер в пикселях
 	cardRadius = 22.0
+
+	// widgetMorphAlpha — множитель прозрачности виджета во время морфинга настроек:
+	// 1 — обычно; при открытии угасает к 0 (график растворяется, пока растут
+	// настройки), при закрытии проявляется обратно. Кроссфейд работает с любым
+	// дизайном виджета, т.к. это реальная текущая картинка виджета.
+	widgetMorphAlpha = 1.0
 )
 
 func renderWindow() {
@@ -132,6 +138,9 @@ func renderWindow() {
 	op := cfgCopy().Opacity
 	if op >= 40 && op < 100 {
 		a = byte(op * 255 / 100)
+	}
+	if widgetMorphAlpha < 1 { // во время открытия/закрытия настроек виджет плавно угасает/проявляется
+		a = byte(float64(a) * widgetMorphAlpha)
 	}
 	bl := blendFn{0, 0, a, 1}
 	call(pUpdateLayeredWin, winHwnd, 0, uintptr(unsafe.Pointer(&pt)), uintptr(unsafe.Pointer(&sz)), s.dc,
