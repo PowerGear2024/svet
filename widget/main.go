@@ -251,7 +251,10 @@ func waitFrame(start time.Time) { presentAfter(start, frameStep(screenHz, render
 // экрана, поэтому движение остаётся плавным, а кадров (и работы CPU) — в разы меньше.
 func waitFrameBg(start time.Time) {
 	n := frameStep(screenHz, renderEMA)
-	if capN := int(math.Round(float64(screenHz) / bgTargetFPS)); capN > n {
+	// Шаг — целочисленное деление (округление вниз): частота фона всегда НЕ НИЖЕ
+	// bgTargetFPS и кратна обновлению экрана. 60 Гц→30, 120→30, 144→36, 240→30 к/с.
+	// Кратность = каждый кадр ложится точно на обновление монитора → без рывков.
+	if capN := screenHz / bgTargetFPS; capN > n {
 		n = capN
 	}
 	presentAfter(start, n)
