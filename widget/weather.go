@@ -338,12 +338,30 @@ func flakes(w, h, t float64, n int) []sprite {
 
 // ---------- контент погоды (вместо «нет графика») ----------
 
-// weatherShow — показывать ли погоду: когда нет текущего/предстоящего
-// отключения (экран был бы пустым) и погода уже загружена для этого города.
+// weatherShow — показывать ли ПОЛНУЮ карточку погоды вместо графика: когда нет
+// текущего/предстоящего отключения (экран был бы пустым) и погода загружена.
+// Отсчёт до отключения карточка не прячет (при hasUntil остаётся график).
 func weatherShow(v view) (weatherState, bool) {
 	if v.loading || v.failed || v.off || v.hasUntil {
 		return weatherState{}, false
 	}
+	return weatherReady()
+}
+
+// weatherFxShow — показывать ли живые погодные эффекты (дождь, снег, облака,
+// звёзды, вспышки молнии) ПОЗАДИ содержимого. Шире карточки: эффекты идут всегда,
+// когда свет сейчас есть (отключения нет прямо сейчас), даже если отключение
+// запланировано позже — тогда график и отсчёт остаются на месте, а погода живёт
+// фоном за ними. В отключении (off) фон отдаём статусному свечению.
+func weatherFxShow(v view) (weatherState, bool) {
+	if v.loading || v.failed || v.off {
+		return weatherState{}, false
+	}
+	return weatherReady()
+}
+
+// weatherReady — снимок погоды, если он загружен и относится к выбранному городу.
+func weatherReady() (weatherState, bool) {
 	w := weatherNow()
 	if !w.ok || w.fetchedCity != cityID(cfgCopy().City) {
 		return weatherState{}, false

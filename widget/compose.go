@@ -84,7 +84,7 @@ func (l *layers) rebuild(s *surf, key contentKey) {
 	cardRadius = layoutRadius(n)
 	v := buildView(clock())
 	curMark = nowMark{}
-	if ws, ok := weatherShow(v); ok {
+	if ws, ok := weatherFxShow(v); ok {
 		weatherAnim.active, weatherAnim.cond, weatherAnim.isDay = true, ws.cond, ws.isDay
 	} else {
 		weatherAnim.active = false
