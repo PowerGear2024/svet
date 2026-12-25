@@ -85,7 +85,7 @@ func (l *layers) rebuild(s *surf, key contentKey) {
 	v := buildView(clock())
 	curMark = nowMark{}
 	if ws, ok := weatherShow(v); ok {
-		weatherAnim.active, weatherAnim.cond, weatherAnim.isDay = true, ws.cond, ws.isDay
+		weatherAnim.active, weatherAnim.weatherDrivers = true, weatherDrive(ws)
 	} else {
 		weatherAnim.active = false
 	}
@@ -301,10 +301,10 @@ func composeFrame(s *surf, t float64) {
 	}
 	copy(s.pix, lay.base)
 	if weatherAnim.active {
-		for _, sp := range weatherSprites(weatherAnim.cond, weatherAnim.isDay, lay.lw, lay.lh, t) {
+		for _, sp := range weatherSprites(weatherAnim.weatherDrivers, lay.lw, lay.lh, t) {
 			lay.blend(s, sp, false)
 		}
-		for _, st := range weatherStreaks(weatherAnim.cond, lay.lw, lay.lh, t) {
+		for _, st := range weatherStreaks(weatherAnim.rain, weatherAnim.wind, lay.lw, lay.lh, t) {
 			lay.blendStreak(s, st) // мягкий ореол струйки
 			// чёткое яркое ядро — капля читается резко (HD-вид), стоит почти ничего:
 			// струйка узкая, второй проход по той же тонкой области.
@@ -314,7 +314,7 @@ func composeFrame(s *surf, t float64) {
 			core.cl = 0xEAF4FF
 			lay.blendStreak(s, core)
 		}
-		if weatherAnim.cond == condThunder {
+		if weatherAnim.flash {
 			if f := lightningFlash(t); f > 0 {
 				lay.wash(s, float32(f*0.6))
 			}

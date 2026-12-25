@@ -35,6 +35,15 @@ type weatherState struct {
 	isDay       bool
 	hiC, loC    float64
 	cond        condKind
+	// реальные метеоданные (Open-Meteo, current+daily) — ими управляются эффекты
+	precipMM   float64 // осадки, мм/ч
+	snowCm     float64 // снег, см/ч
+	windKmh    float64 // скорость ветра
+	gustKmh    float64 // порывы
+	windDir    float64 // откуда дует, градусы
+	cloudPct   float64 // облачность, %
+	sunriseMin int     // восход, минут от полуночи (-1 нет)
+	sunsetMin  int     // закат, минут от полуночи (-1 нет)
 }
 
 var (
@@ -131,8 +140,9 @@ func fetchWeather(city string) {
 	}
 	url := fmt.Sprintf(
 		"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"+
-			"&current=temperature_2m,weather_code,is_day"+
-			"&daily=weather_code,temperature_2m_max,temperature_2m_min"+
+			"&current=temperature_2m,weather_code,is_day,precipitation,snowfall,"+
+			"wind_speed_10m,wind_gusts_10m,wind_direction_10m,cloud_cover"+
+			"&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset"+
 			"&timezone=auto&forecast_days=1", co[0], co[1])
 	raw, err := httpGet(url, "")
 	if err != nil {
@@ -143,10 +153,18 @@ func fetchWeather(city string) {
 			Temperature float64 `json:"temperature_2m"`
 			WeatherCode int     `json:"weather_code"`
 			IsDay       int     `json:"is_day"`
+			Precip      float64 `json:"precipitation"`
+			Snow        float64 `json:"snowfall"`
+			Wind        float64 `json:"wind_speed_10m"`
+			Gust        float64 `json:"wind_gusts_10m"`
+			WindDir     float64 `json:"wind_direction_10m"`
+			Cloud       float64 `json:"cloud_cover"`
 		} `json:"current"`
 		Daily struct {
-			Max []float64 `json:"temperature_2m_max"`
-			Min []float64 `json:"temperature_2m_min"`
+			Max     []float64 `json:"temperature_2m_max"`
+			Min     []float64 `json:"temperature_2m_min"`
+			Sunrise []string  `json:"sunrise"`
+			Sunset  []string  `json:"sunset"`
 		} `json:"daily"`
 	}
 	if json.Unmarshal(raw, &r) != nil {
@@ -156,6 +174,10 @@ func fetchWeather(city string) {
 		ok: true, fetchedCity: id, at: time.Now(),
 		tempC: r.Current.Temperature, code: r.Current.WeatherCode,
 		isDay: r.Current.IsDay == 1, cond: wmoCond(r.Current.WeatherCode),
+		precipMM: r.Current.Precip, snowCm: r.Current.Snow,
+		windKmh: r.Current.Wind, gustKmh: r.Current.Gust,
+		windDir: r.Current.WindDir, cloudPct: r.Current.Cloud,
+		sunriseMin: -1, sunsetMin: -1,
 	}
 	if len(r.Daily.Max) > 0 {
 		ws.hiC = r.Daily.Max[0]
@@ -163,9 +185,36 @@ func fetchWeather(city string) {
 	if len(r.Daily.Min) > 0 {
 		ws.loC = r.Daily.Min[0]
 	}
+	if len(r.Daily.Sunrise) > 0 {
+		ws.sunriseMin = isoMinOfDay(r.Daily.Sunrise[0])
+	}
+	if len(r.Daily.Sunset) > 0 {
+		ws.sunsetMin = isoMinOfDay(r.Daily.Sunset[0])
+	}
 	wMu.Lock()
 	curWeather = ws
 	wMu.Unlock()
+}
+
+// isoMinOfDay — из "2026-12-25T07:45" берёт минуты от полуночи (локальное время
+// города, т.к. timezone=auto). -1, если не разобрать.
+func isoMinOfDay(s string) int {
+	i := -1
+	for k := 0; k < len(s); k++ {
+		if s[k] == 'T' {
+			i = k
+			break
+		}
+	}
+	if i < 0 || i+5 >= len(s) {
+		return -1
+	}
+	hh := int(s[i+1]-'0')*10 + int(s[i+2]-'0')
+	mm := int(s[i+4]-'0')*10 + int(s[i+5]-'0')
+	if hh < 0 || hh > 23 || mm < 0 || mm > 59 {
+		return -1
+	}
+	return hh*60 + mm
 }
 
 // weatherHousekeep — фоновое обновление: при смене города, устаревании (30 мин)
@@ -188,11 +237,103 @@ func weatherHousekeep(now time.Time) {
 
 // ---------- анимированный фон погоды ----------
 
+// weatherDrivers — числовые параметры эффектов, выведенные из реальных данных.
+// Так анимация показывает именно то, что происходит: интенсивность осадков,
+// ветер, облачность, день/ночь, рассвет/закат.
+type weatherDrivers struct {
+	cond       condKind
+	isDay      bool
+	rain       float64 // интенсивность дождя 0..1 (морось→ливень)
+	snow       float64 // интенсивность снега 0..1
+	wind       float64 // горизонтальный снос −1..1 (знак = сторона)
+	cloud      float64 // облачность 0..1
+	flash      bool    // гроза → вспышки молний
+	dusk       float64 // 0..1 близость к рассвету/закату (тёплый тон)
+}
+
 // weatherAnim — что рисовать частицами в composeFrame (ставится при сборке слоя).
 var weatherAnim struct {
 	active bool
-	cond   condKind
-	isDay  bool
+	weatherDrivers
+}
+
+// codeRainFloor — минимальная интенсивность дождя по коду WMO (если поле осадков
+// пустое, всё равно покажем адекватный дождь по коду).
+func codeRainFloor(code int) float64 {
+	switch code {
+	case 51:
+		return 0.22
+	case 53:
+		return 0.38
+	case 55, 56:
+		return 0.55
+	case 57:
+		return 0.6
+	case 61, 80:
+		return 0.35
+	case 63, 81:
+		return 0.6
+	case 65, 82:
+		return 0.95
+	case 66:
+		return 0.45
+	case 67:
+		return 0.7
+	case 95:
+		return 0.6
+	case 96:
+		return 0.8
+	case 99:
+		return 1.0
+	}
+	return 0
+}
+
+// codeSnowFloor — минимальная интенсивность снега по коду WMO.
+func codeSnowFloor(code int) float64 {
+	switch code {
+	case 71, 77:
+		return 0.3
+	case 73, 85:
+		return 0.55
+	case 75, 86:
+		return 0.95
+	}
+	return 0
+}
+
+// weatherDrive — перевести реальные данные в параметры эффектов.
+func weatherDrive(ws weatherState) weatherDrivers {
+	d := weatherDrivers{cond: ws.cond, isDay: ws.isDay}
+	// дождь: мм/ч (6 мм/ч ≈ сильный) ∪ пол по коду
+	d.rain = math.Max(clamp01(ws.precipMM/6.0), codeRainFloor(ws.code))
+	if ws.cond == condSnow { // при снеге капли не рисуем
+		d.rain = 0
+	}
+	// снег: см/ч (3 см/ч ≈ сильный) ∪ пол по коду
+	d.snow = math.Max(clamp01(ws.snowCm/3.0), codeSnowFloor(ws.code))
+	// облачность 0..1
+	d.cloud = clamp01(ws.cloudPct / 100.0)
+	// ветер: нормируем к ~55 км/ч, знак от направления (куда дует по горизонтали)
+	strength := clamp01(ws.windKmh / 55.0)
+	toEast := -math.Sin(ws.windDir * math.Pi / 180) // + = вправо
+	d.wind = strength * toEast
+	d.flash = ws.cond == condThunder
+	d.dusk = duskFactor(ws)
+	return d
+}
+
+// duskFactor — 0..1 близость текущего времени к восходу/закату (для тёплого тона).
+func duskFactor(ws weatherState) float64 {
+	if ws.sunriseMin < 0 || ws.sunsetMin < 0 {
+		return 0
+	}
+	n := float64(clock().Hour()*60 + clock().Minute())
+	d := math.Min(math.Abs(n-float64(ws.sunriseMin)), math.Abs(n-float64(ws.sunsetMin)))
+	if d >= 55 {
+		return 0
+	}
+	return 1 - d/55
 }
 
 // hashf — детерминированный «шум» 0..1 по индексу (стабильные позиции частиц).
@@ -201,79 +342,134 @@ func hashf(i int, salt float64) float64 {
 	return v - math.Floor(v)
 }
 
-// weatherSprites — частицы фона по погодному условию. Радиальные пятна (как
-// ambient), рисуются позади содержимого. t — время в секундах.
-func weatherSprites(cond condKind, isDay bool, w, h, t float64) []sprite {
+// weatherSprites — фоновые частицы по РЕАЛЬНЫМ данным: солнце/звёзды, объёмные
+// облака (плотность по облачности), снег (интенсивность), туман. Струйки дождя и
+// вспышки молний рисуются отдельно (weatherStreaks, lightningFlash). t — секунды.
+func weatherSprites(d weatherDrivers, w, h, t float64) []sprite {
 	var out []sprite
-	switch cond {
+	switch d.cond {
 	case condClear:
-		if isDay {
-			out = append(out,
-				sprite{w * 0.82, h * 0.20, math.Min(w, h) * 0.55, 0.16 + 0.03*math.Sin(t*0.6), 0xFFC978},
-				sprite{w * 0.82, h * 0.20, math.Min(w, h) * 0.28, 0.26, 0xFFE6B0})
+		if d.isDay {
+			out = sun(w, h, t, d.dusk)
 		} else {
-			out = stars(w, h, t)
+			out = stars(w, h, t, 24)
 		}
 	case condPartly:
-		if isDay {
-			out = append(out, sprite{w * 0.84, h * 0.22, math.Min(w, h) * 0.34, 0.18, 0xFFD98A})
+		if d.isDay {
+			out = sun(w, h, t, d.dusk)
 		} else {
-			out = append(out, stars(w, h, t)...)
+			out = stars(w, h, t, 16)
 		}
-		out = append(out, clouds(w, h, t, isDay, 2)...)
+		out = append(out, clouds(w, h, t, d.isDay, math.Max(d.cloud, 0.35), d.wind, false)...)
 	case condCloud:
-		out = clouds(w, h, t, isDay, 4)
+		out = clouds(w, h, t, d.isDay, math.Max(d.cloud, 0.7), d.wind, false)
 	case condFog:
-		out = fog(w, h, t)
+		out = append(clouds(w, h, t, true, math.Max(d.cloud, 0.3), d.wind, false),
+			fog(w, h, t, 0.5+0.5*math.Max(d.cloud, 0.3))...)
 	case condDrizzle:
-		out = clouds(w, h, t, isDay, 2) // струйки рисуются отдельно (weatherStreaks)
+		out = clouds(w, h, t, d.isDay, math.Max(d.cloud, 0.55), d.wind, false)
 	case condRain:
-		out = clouds(w, h, t, isDay, 3)
+		out = clouds(w, h, t, d.isDay, math.Max(d.cloud, 0.75), d.wind, false)
 	case condThunder:
-		out = clouds(w, h, t, false, 3)
+		out = clouds(w, h, t, false, math.Max(d.cloud, 0.85), d.wind, true)
 	case condSnow:
-		out = append(clouds(w, h, t, isDay, 2), flakes(w, h, t, 18)...)
+		out = append(clouds(w, h, t, d.isDay, math.Max(d.cloud, 0.55), d.wind, false),
+			flakes(w, h, t, math.Max(d.snow, 0.3), d.wind)...)
 	}
 	return out
 }
 
-// stars — мерцающие звёзды (ясная ночь).
-func stars(w, h, t float64) []sprite {
-	n := 14
+// sun — мягкое свечение солнца; к рассвету/закату (dusk) теплее, краснее и ниже.
+func sun(w, h, t, dusk float64) []sprite {
+	pulse := 0.5 + 0.5*math.Sin(t*0.7)
+	halo, core := col(0xFFC46A), col(0xFFE3A0)
+	if dusk > 0 {
+		halo = mix(0xFFC46A, 0xFF7A3C, dusk)
+		core = mix(0xFFE3A0, 0xFFB46A, dusk)
+	}
+	cy := h * (0.22 + 0.12*dusk)
+	return []sprite{
+		{w * 0.82, cy, math.Min(w, h) * 0.60, 0.13 + 0.05*pulse + 0.05*dusk, halo},
+		{w * 0.82, cy, math.Min(w, h) * 0.30, 0.22 + 0.05*pulse, core},
+	}
+}
+
+// stars — живо мерцающие звёзды (ясная ночь): у каждой свои скорость, фаза, цвет.
+func stars(w, h, t float64, n int) []sprite {
 	out := make([]sprite, 0, n)
 	for i := 0; i < n; i++ {
 		x := hashf(i, 1) * w
-		y := hashf(i, 2) * h * 0.8
-		tw := 0.4 + 0.6*math.Abs(math.Sin(t*0.7+float64(i)))
-		out = append(out, sprite{x, y, 1.5 + hashf(i, 3), 0.34 * tw, 0xEAF1FF})
+		y := hashf(i, 2) * h * 0.74
+		base := 0.20 + 0.55*hashf(i, 3)
+		spd := 1.1 + 2.4*hashf(i, 4)
+		ph := hashf(i, 5) * 6.283
+		tw := 0.30 + 0.70*(0.5+0.5*math.Sin(t*spd+ph))
+		r := 1.0 + 1.5*hashf(i, 6)
+		cl := col(0xEAF1FF)
+		if hashf(i, 7) <= 0.5 {
+			cl = 0xCBD8FF
+		}
+		out = append(out, sprite{x, y, r, base * tw * 0.7, cl})
 	}
 	return out
 }
 
-// clouds — мягкие облака, медленно дрейфуют вбок.
-func clouds(w, h, t float64, isDay bool, n int) []sprite {
-	cl := col(0x8290A4)
-	if !isDay {
-		cl = 0x56617A
+// cloudPuffs — смещения и радиусы комков одного облака (объёмная форма).
+var cloudPuffs = [...][3]float64{
+	{-0.55, 0.10, 0.46}, {0.55, 0.12, 0.42}, {-0.18, -0.18, 0.54},
+	{0.22, -0.10, 0.50}, {0.0, 0.14, 0.60},
+}
+
+// clouds — объёмные облака: число и плотность по облачности cover(0..1), снос по
+// ветру wind(−1..1, знак = сторона). dark — грозовые (темнее). Каждое облако —
+// кластер мягких комков, так форма выглядит пышной, а не плоским кругом.
+func clouds(w, h, t float64, isDay bool, cover, wind float64, dark bool) []sprite {
+	n := int(1 + cover*5 + 0.5)
+	if n < 1 {
+		n = 1
 	}
-	out := make([]sprite, 0, n)
+	cl := col(0x8D9BB0)
+	if dark {
+		cl = 0x3E4656
+	} else if !isDay {
+		cl = 0x4C5668
+	}
+	base := 0.10 + 0.10*cover
+	if dark {
+		base += 0.05
+	}
+	span := w + w*0.6
+	out := make([]sprite, 0, n*len(cloudPuffs))
 	for i := 0; i < n; i++ {
-		speed := 0.006 + 0.004*hashf(i, 5)
-		x := math.Mod(hashf(i, 4)*w+t*w*speed, w+w*0.4) - w*0.2
-		y := h * (0.18 + 0.30*hashf(i, 6))
-		r := math.Min(w, h) * (0.30 + 0.16*hashf(i, 7))
-		out = append(out, sprite{x, y, r, 0.16, cl})
+		speed := 0.004 + 0.006*hashf(i, 5) + 0.03*math.Abs(wind)
+		p := math.Mod(hashf(i, 4)*span+t*w*speed, span)
+		if wind < 0 {
+			p = span - p
+		}
+		x := p - w*0.3
+		y := h*(0.12+0.34*hashf(i, 6)) + math.Sin(t*0.3+float64(i))*h*0.02
+		scale := math.Min(w, h) * (0.24 + 0.18*hashf(i, 7))
+		a := base + 0.05*hashf(i, 8)
+		for _, pf := range cloudPuffs {
+			out = append(out, sprite{x + pf[0]*scale, y + pf[1]*scale, pf[2] * scale, a, cl})
+		}
 	}
 	return out
 }
 
-// fog — горизонтальная дымка, слабо колышется.
-func fog(w, h, t float64) []sprite {
-	out := make([]sprite, 0, 4)
-	for i := 0; i < 4; i++ {
-		y := h * (0.25 + 0.2*float64(i))
-		x := w*0.5 + math.Sin(t*0.2+float64(i))*w*0.08
-		out = append(out, sprite{x, y, math.Max(w, h) * 0.6, 0.10, 0xAAB4C2})
+// fog — вуаль тумана: слои мягких полос, плотность dense(0..1), плавно плывут и
+// колышутся по прозрачности — создаёт ощущение ограниченной видимости.
+func fog(w, h, t, dense float64) []sprite {
+	bands := [...][2]float64{{0.32, 0.0}, {0.52, 1.7}, {0.70, 3.1}}
+	out := make([]sprite, 0, len(bands)*5)
+	for _, b := range bands {
+		y := h*b[0] + math.Sin(t*0.25+b[1])*h*0.03
+		drift := math.Sin(t*0.12+b[1]) * w * 0.05
+		for k := 0; k < 5; k++ {
+			x := w*float64(k)/4 + drift
+			a := (0.06 + 0.06*(0.5+0.5*math.Sin(t*0.4+b[1]+float64(k)))) * (0.5 + 0.9*dense)
+			out = append(out, sprite{x, y, math.Max(w, h) * 0.34, a, 0xB7C2D0})
+		}
 	}
 	return out
 }
@@ -284,28 +480,26 @@ type streak struct {
 	cl                  col
 }
 
-// weatherStreaks — струйки дождя/мороси/грозы. t — секунды.
-func weatherStreaks(cond condKind, w, h, t float64) []streak {
-	var n int
-	var speed, alpha, length, width float64
-	switch cond {
-	case condDrizzle:
-		n, speed, alpha, length, width = 14, 0.9, 0.30, h*0.10, 1.1
-	case condRain:
-		n, speed, alpha, length, width = 20, 1.5, 0.48, h*0.16, 1.5
-	case condThunder:
-		n, speed, alpha, length, width = 22, 1.8, 0.52, h*0.18, 1.6
-	default:
+// weatherStreaks — струйки дождя по РЕАЛЬНОЙ интенсивности rain(0..1) и ветру
+// wind(−1..1): сильнее дождь → струек больше, они быстрее, длиннее и плотнее;
+// ветер даёт косой дождь. Слои глубины (depth) дают ощущение объёма. t — секунды.
+func weatherStreaks(rain, wind, w, h, t float64) []streak {
+	if rain <= 0.02 {
 		return nil
 	}
+	n := int(10 + rain*40)
+	slant := 0.08 + 0.55*wind
 	out := make([]streak, 0, n)
 	for i := 0; i < n; i++ {
-		phase := hashf(i, 9)
-		// падаем из-за верхнего края и уходим за нижний (диапазон 1.3 с запасом)
-		y := math.Mod(phase+t*speed, 1.3)*h - h*0.3
-		x := hashf(i, 8)*w + y*0.06 // лёгкий снос вбок
-		out = append(out, streak{x: x, y: y, dx: length * 0.14, len: length,
-			w: width, a: alpha, cl: 0xB2D4F6})
+		depth := hashf(i, 2)
+		speed := (0.8 + 1.5*depth) * (0.8 + 0.6*rain)
+		length := h * (0.07 + (0.09+0.14*rain)*depth)
+		width := 0.6 + 1.0*depth
+		alpha := (0.16 + 0.36*depth) * (0.45 + 0.55*rain)
+		y := math.Mod(hashf(i, 9)+t*speed, 1.4)*h - h*0.4
+		x := hashf(i, 8)*w + y*slant
+		out = append(out, streak{x: x, y: y, dx: length * slant * 1.3, len: length,
+			w: width, a: alpha, cl: 0xB6D8FA})
 	}
 	return out
 }
@@ -323,15 +517,24 @@ func lightningFlash(t float64) float64 {
 	return 0
 }
 
-// flakes — снежинки: падают и покачиваются вбок.
-func flakes(w, h, t float64, n int) []sprite {
+// flakes — снежинки по РЕАЛЬНОЙ интенсивности snow(0..1) и ветру wind: разные
+// размер, скорость и траектория; ветер несёт вбок — вплоть до метели. t — секунды.
+func flakes(w, h, t, snow, wind float64) []sprite {
+	if snow <= 0.02 {
+		return nil
+	}
+	n := int(10 + snow*40)
 	out := make([]sprite, 0, n)
 	for i := 0; i < n; i++ {
-		x := hashf(i, 8)*w + math.Sin(t*0.6+float64(i))*w*0.03
-		phase := hashf(i, 9)
-		y := math.Mod(phase+t*0.12, 1.0) * h
-		r := 2.0 + 1.6*hashf(i, 10)
-		out = append(out, sprite{x, y, r, 0.55, 0xFFFFFF})
+		depth := hashf(i, 11)
+		fall := (0.05 + 0.12*depth) * (0.7 + 0.7*snow)
+		sway := math.Sin(t*(0.5+0.7*depth)+float64(i)) * w * (0.02 + 0.03*depth)
+		drift := wind * t * w * 0.03 * (0.5 + depth)
+		x := math.Mod(hashf(i, 8)*w+sway+drift, w*1.2) - w*0.1
+		y := math.Mod(hashf(i, 9)+t*fall, 1.0) * h
+		r := 1.3 + 2.4*depth
+		a := math.Min((0.4+0.45*depth)*(0.6+0.5*snow), 0.95)
+		out = append(out, sprite{x, y, r, a, 0xFFFFFF})
 	}
 	return out
 }
@@ -344,9 +547,11 @@ func flakes(w, h, t float64, n int) []sprite {
 // завтра (nextDay) погоду сегодня не прячет. Когда графика нет вовсе — тоже погода
 // вместо пустого экрана.
 func weatherShow(v view) (weatherState, bool) {
-	if v.loading || v.failed || v.off {
+	if v.loading || v.off {
 		return weatherState{}, false
 	}
+	// v.failed (нет связи с графиком): если погода есть — покажем её с пометкой
+	// (см. drawContent), это лучше пустого «Нет связи».
 	if v.hasUntil && !v.nextDay { // отключение впереди ещё сегодня — показываем график
 		return weatherState{}, false
 	}
@@ -359,16 +564,23 @@ func weatherShow(v view) (weatherState, bool) {
 
 // drawWeatherContent — погода в карточке: город, крупная температура,
 // условие и максимум/минимум на день. Подстраивается под размер карточки.
-func drawWeatherContent(c canvas, w, h float64, ws weatherState) {
+func drawWeatherContent(c canvas, w, h float64, ws weatherState, note string) {
 	city := cityLabel(cfgCopy().City)
 	temp := fmt.Sprintf("%.0f°", ws.tempC)
 	label := condLabel(ws.cond)
 	hilo := fmt.Sprintf("%.0f° / %.0f°", ws.hiC, ws.loC)
+	if note != "" { // нет связи с графиком — внизу вместо hi/lo пометка
+		hilo = note
+	}
 
 	if h < 84 { // узкая строка (layout «строка»)
 		c.text(city, 16, 0, w*0.46, h, 12.5, fSemibold, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
 		c.text(temp, w*0.40, 0, w*0.24, h, 15, fBold, cText, DT_RIGHT|DT_SINGLELINE|DT_VCENTER)
-		c.text(label, w*0.64, 0, w*0.36-16, h, 10.5, fMedium, cMuted, DT_RIGHT|DT_SINGLELINE|DT_VCENTER)
+		right := label
+		if note != "" {
+			right = note
+		}
+		c.text(right, w*0.64, 0, w*0.36-16, h, 10.5, fMedium, cMuted, DT_RIGHT|DT_SINGLELINE|DT_VCENTER)
 		return
 	}
 	ts := h * 0.30
