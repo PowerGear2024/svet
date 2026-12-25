@@ -15,6 +15,7 @@ package main
 // второй ключ даты.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -58,10 +59,29 @@ func oeRegion(city string) string {
 type oeFile struct {
 	RegionID string `json:"regionId"`
 	Fact     struct {
-		Data   map[string]map[string]map[string]string `json:"data"`
-		Update string                                  `json:"update"`
-		Today  int64                                   `json:"today"`
+		Data   oeData `json:"data"`
+		Update string `json:"update"`
+		Today  int64  `json:"today"`
 	} `json:"fact"`
+}
+
+// oeData — карта (unix-начало-суток → очереди → часы). Пустой объект часть
+// источников кодирует как JSON-массив `[]` (так json_encode([]) отдаёт в PHP):
+// читаем его как «данных нет», а не падаем с ошибкой разбора.
+type oeData map[string]map[string]map[string]string
+
+func (d *oeData) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || b[0] == '[' || string(b) == "null" {
+		*d = nil
+		return nil
+	}
+	m := map[string]map[string]map[string]string{}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	*d = m
+	return nil
 }
 
 // oeIntervals переводит почасовые пометки одной черги в отрезки «нет света»
