@@ -249,6 +249,7 @@ func housekeep(now time.Time) {
 	if fetchDue() {
 		go refresh() // проверка графиков каждые 30 минут
 	}
+	weatherHousekeep(now) // погода выбранного города (для экрана «нет отключений»)
 	if time.Since(lastUpd) > time.Hour { // тихая проверка обновлений раз в час
 		lastUpd = time.Now()
 		go checkUpdate(false)

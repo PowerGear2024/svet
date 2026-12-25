@@ -61,7 +61,8 @@ func httpGet(url, headers string) ([]byte, error) {
 	}
 	defer pWinHttpCloseHandle.Call(s)
 	pWinHttpSetTimeouts.Call(s, 10000, 10000, 15000, 25000)
-	dec := uint32(3) // gzip + deflate
+	dec := uint32(1) // только gzip: deflate в WinHTTP ненадёжен (часть серверов,
+	// напр. open-meteo, шлёт raw deflate → «Operation aborted» при чтении)
 	pWinHttpSetOption.Call(s, 118, uintptr(unsafe.Pointer(&dec)), 4)
 
 	c, _, err := pWinHttpConnect.Call(s, uintptr(unsafe.Pointer(hostW)), 443, 0)

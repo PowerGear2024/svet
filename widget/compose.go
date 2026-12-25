@@ -19,6 +19,10 @@ type contentKey struct {
 	failed bool
 	wait   bool // график ещё грузится
 	w, h   int
+	wxOK   bool // погода загружена (влияет на содержимое, когда графика нет)
+	wxCond condKind
+	wxTemp int
+	wxDay  bool
 }
 
 type layers struct {
@@ -53,7 +57,13 @@ func currentKey(w, h int) contentKey {
 	}
 	c := cfgCopy()
 	c.X, c.Y, c.Opacity, c.NotifyMin, c.Copies = 0, 0, 0, 0, ""
-	return contentKey{now.Unix() / 60, c, currentSched(), n, fetchFailed(), fetchPending(), w, h}
+	wx := weatherNow()
+	k := contentKey{minute: now.Unix() / 60, cfg: c, s: currentSched(), notice: n,
+		failed: fetchFailed(), wait: fetchPending(), w: w, h: h}
+	if wx.ok && wx.fetchedCity == cityID(c.City) {
+		k.wxOK, k.wxCond, k.wxTemp, k.wxDay = true, wx.cond, int(wx.tempC+0.5), wx.isDay
+	}
+	return k
 }
 
 func rasterize(s *surf, fill byte, draw func(canvas)) []byte {
@@ -74,6 +84,11 @@ func (l *layers) rebuild(s *surf, key contentKey) {
 	cardRadius = layoutRadius(n)
 	v := buildView(clock())
 	curMark = nowMark{}
+	if ws, ok := weatherShow(v); ok {
+		weatherAnim.active, weatherAnim.cond, weatherAnim.isDay = true, ws.cond, ws.isDay
+	} else {
+		weatherAnim.active = false
+	}
 	l.build(s, key, w, h, func(c canvas) { drawCard(c, w, h) }, func(c canvas) { drawContent(c, n, w, h, v) })
 	l.mark, l.glow = curMark, statusColor(v)
 }
@@ -204,6 +219,75 @@ func (l *layers) blend(s *surf, sp sprite, front bool) {
 	}
 }
 
+// blendStreak рисует струйку дождя позади содержимого: мягкий отрезок с
+// затуханием по расстоянию до него (как blend, но для линии, а не пятна).
+func (l *layers) blendStreak(s *surf, st streak) {
+	ax, ay := float32(px(st.x)), float32(px(st.y))
+	bx, by := float32(px(st.x+st.dx)), float32(px(st.y+st.len))
+	r := float32(px(st.w))
+	if r <= 0 {
+		return
+	}
+	x0, x1 := max(0, int(min(ax, bx)-r)), min(s.w-1, int(max(ax, bx)+r)+1)
+	y0, y1 := max(0, int(min(ay, by)-r)), min(s.h-1, int(max(ay, by)+r)+1)
+	ch := [3]float32{float32(st.cl & 255), float32(st.cl >> 8 & 255), float32(st.cl >> 16 & 255)}
+	vx, vy := bx-ax, by-ay
+	len2 := vx*vx + vy*vy
+	if len2 < 1e-3 {
+		len2 = 1e-3
+	}
+	ir2, str := 1/(r*r), float32(st.a)
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			i := y*s.w + x
+			if l.mask[i] == 0 {
+				continue
+			}
+			fx, fy := float32(x)+0.5-ax, float32(y)+0.5-ay
+			tt := (fx*vx + fy*vy) / len2
+			if tt < 0 {
+				tt = 0
+			} else if tt > 1 {
+				tt = 1
+			}
+			dx, dy := fx-tt*vx, fy-tt*vy
+			f := 1 - (dx*dx+dy*dy)*ir2
+			if f <= 0 {
+				continue
+			}
+			cov := float32(l.mask[i]) / 255
+			a := str * f * f
+			d := bayer[(y&3)<<2|x&3]
+			p := i * 4
+			for k := 0; k < 3; k++ {
+				add := (ch[k] - float32(l.card[p+k])) * a * cov * float32(l.trans[p+k]) / 255
+				q := float32(s.pix[p+k]) + add
+				if add != 0 {
+					q += d
+				}
+				s.pix[p+k] = byte(max(0, min(q, float32(l.mask[i]))))
+			}
+		}
+	}
+}
+
+// wash — вспышка молнии: тянет весь кадр к голубовато-белому с силой f (0..1).
+func (l *layers) wash(s *surf, f float32) {
+	tint := [3]float32{255, 250, 236} // BGR: синевы больше
+	for i := 0; i < s.w*s.h; i++ {
+		m := l.mask[i]
+		if m == 0 {
+			continue
+		}
+		cov := float32(m)
+		p := i * 4
+		for k := 0; k < 3; k++ {
+			q := float32(s.pix[p+k]) + (tint[k]*cov/255-float32(s.pix[p+k]))*f
+			s.pix[p+k] = byte(max(0, min(q, cov)))
+		}
+	}
+}
+
 // composeFrame собирает кадр для момента t (секунды).
 // calmBg — спокойный фон: живые огоньки замирают, виджет простаивает (ниже CPU).
 var calmBg bool
@@ -216,8 +300,22 @@ func composeFrame(s *surf, t float64) {
 		lay.rebuild(s, key)
 	}
 	copy(s.pix, lay.base)
-	for _, sp := range ambientSprites(lay.lw, lay.lh, t, lay.glow) {
-		lay.blend(s, sp, false)
+	if weatherAnim.active {
+		for _, sp := range weatherSprites(weatherAnim.cond, weatherAnim.isDay, lay.lw, lay.lh, t) {
+			lay.blend(s, sp, false)
+		}
+		for _, st := range weatherStreaks(weatherAnim.cond, lay.lw, lay.lh, t) {
+			lay.blendStreak(s, st)
+		}
+		if weatherAnim.cond == condThunder {
+			if f := lightningFlash(t); f > 0 {
+				lay.wash(s, float32(f*0.6))
+			}
+		}
+	} else {
+		for _, sp := range ambientSprites(lay.lw, lay.lh, t, lay.glow) {
+			lay.blend(s, sp, false)
+		}
 	}
 	if lay.mark.ok {
 		p := 0.5 + 0.5*math.Sin(t*math.Pi*0.8)

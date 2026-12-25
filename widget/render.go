@@ -485,6 +485,11 @@ func layoutRadius(n int) float64 {
 
 // drawContent — всё, кроме карточки и живого фона.
 func drawContent(c canvas, layout int, w, h float64, v view) {
+	if ws, ok := weatherShow(v); ok {
+		drawWeatherContent(c, w, h, ws)
+		drawNotice(c, w, h)
+		return
+	}
 	switch layout {
 	case 2:
 		layoutCompact(c, w, h, v)
