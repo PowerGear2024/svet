@@ -158,8 +158,10 @@ func main() {
 			waitFrame(start) // морфинг настроек — плавно, в такт монитору
 		case widgetHidden || (calmBg && !widgetBusy(start)):
 			idleWait() // настройки открыты и статичны, либо спокойный фон в простое — спим
+		case widgetBusy(start):
+			waitFrame(start) // перетаскивание/курсор/тревога/уведомление — полная частота
 		default:
-			waitFrame(start) // живой фон — в такт монитору, ≥60 к/с
+			waitFrameBg(start) // живой фон в простое — не чаще bgTargetFPS (экономит CPU)
 		}
 	}
 }
@@ -220,9 +222,15 @@ func frameStep(hz int, costMs float64) int {
 	return max(1, min(step, hz/60))
 }
 
-// waitFrame ждёт обновления экрана вместе с композитором Windows.
-func waitFrame(start time.Time) {
-	n := frameStep(screenHz, renderEMA)
+// bgTargetFPS — целевая частота ЖИВОГО ФОНА (погода, ореол) в простое. Фону не
+// нужны 60–144 к/с: 30 к/с выглядят так же плавно, а процессор грузят в 2–5 раз
+// меньше. Частота кратна обновлению экрана (ждём целое число DwmFlush) — плавно,
+// без рывков. Взаимодействие (курсор/перетаскивание/тревога/настройки) рисуется
+// на полной частоте — там плавность важна.
+const bgTargetFPS = 30
+
+// presentAfter ждёт n обновлений экрана вместе с композитором Windows.
+func presentAfter(start time.Time, n int) {
 	for i := 0; i < n; i++ {
 		if call(pDwmFlush) != 0 {
 			break
@@ -234,6 +242,19 @@ func waitFrame(start time.Time) {
 	if left := want - time.Since(start); left > want/2 {
 		time.Sleep(left)
 	}
+}
+
+// waitFrame — полная частота (в такт монитору), для взаимодействия и морфинга.
+func waitFrame(start time.Time) { presentAfter(start, frameStep(screenHz, renderEMA)) }
+
+// waitFrameBg — живой фон в простое: не чаще bgTargetFPS. Шаг кратен обновлению
+// экрана, поэтому движение остаётся плавным, а кадров (и работы CPU) — в разы меньше.
+func waitFrameBg(start time.Time) {
+	n := frameStep(screenHz, renderEMA)
+	if capN := int(math.Round(float64(screenHz) / bgTargetFPS)); capN > n {
+		n = capN
+	}
+	presentAfter(start, n)
 }
 
 func housekeep(now time.Time) {

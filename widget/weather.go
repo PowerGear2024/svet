@@ -245,7 +245,7 @@ func stars(w, h, t float64) []sprite {
 		x := hashf(i, 1) * w
 		y := hashf(i, 2) * h * 0.8
 		tw := 0.4 + 0.6*math.Abs(math.Sin(t*0.7+float64(i)))
-		out = append(out, sprite{x, y, 1.6 + hashf(i, 3), 0.25 * tw, 0xDCE8FF})
+		out = append(out, sprite{x, y, 1.5 + hashf(i, 3), 0.34 * tw, 0xEAF1FF})
 	}
 	return out
 }

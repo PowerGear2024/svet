@@ -305,7 +305,14 @@ func composeFrame(s *surf, t float64) {
 			lay.blend(s, sp, false)
 		}
 		for _, st := range weatherStreaks(weatherAnim.cond, lay.lw, lay.lh, t) {
-			lay.blendStreak(s, st)
+			lay.blendStreak(s, st) // мягкий ореол струйки
+			// чёткое яркое ядро — капля читается резко (HD-вид), стоит почти ничего:
+			// струйка узкая, второй проход по той же тонкой области.
+			core := st
+			core.w *= 0.45
+			core.a = math.Min(st.a*1.3, 0.92)
+			core.cl = 0xEAF4FF
+			lay.blendStreak(s, core)
 		}
 		if weatherAnim.cond == condThunder {
 			if f := lightningFlash(t); f > 0 {
