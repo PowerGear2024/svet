@@ -292,8 +292,8 @@ func easeInOut(t float64) float64 {
 	return 1 - u*u*u/2
 }
 
-// settAnimDur — длительность открытия/закрытия настроек, сек (помедленнее — плавнее).
-const settAnimDur = 0.5
+// settAnimDur — длительность открытия/закрытия настроек, сек (0.4 — живее, но плавно).
+const settAnimDur = 0.4
 
 // animTick — продвигает время морфинга; сам кадр рисует renderWindow в окне
 // виджета (пьесы from/to и morph — см. renderSettingsMorph). По завершении
@@ -400,7 +400,7 @@ func renderSettingsMorph(now time.Time, wr rectI, under func(*surf)) (*surf, rec
 	ox := float64(wr.x) + float64(wr.w)/2
 	oy := float64(wr.y) + float64(wr.h)/2
 	morph(s, u, piece{from, &lay, wr, px(fRad)}, piece{to, &settings.lay, pr, px(16)},
-		clamp01(settings.animT), ox, oy)
+		clamp01(settings.animT), ox, oy, 9) // кромка тоньше, чем у тревоги — собраннее
 	return s, u
 }
 
