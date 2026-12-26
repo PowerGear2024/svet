@@ -570,7 +570,7 @@ func hourLabelsAt(c canvas, x, y, w float64, v view, hours []int) {
 		if v.hasData && hh < 24 && hh < nowH {
 			cl = darken(cMuted, 0.28)
 		}
-		c.textFit(hh2(hh), lx-12, y, 24, 13, 9, fRegular, cl, DT_CENTER|DT_SINGLELINE)
+		c.textFit(hh2(hh), lx-13, y, 26, 14, 10.5, fRegular, cl, DT_CENTER|DT_SINGLELINE)
 	}
 }
 
@@ -652,7 +652,7 @@ func drawRing(c canvas, cx, cy, r, rw float64, v view) {
 	}{{0, 0, -1}, {6, 1, 0}, {12, 0, 1}, {18, -1, 0}} {
 		lx := cx + l.dx*(r+14)
 		ly := cy + l.dy*(r+12)
-		c.text(hh2(l.h), lx-12, ly-7, 24, 14, 9, fRegular, cMuted, DT_CENTER|DT_SINGLELINE)
+		c.text(hh2(l.h), lx-13, ly-7, 26, 14, 10.5, fRegular, cMuted, DT_CENTER|DT_SINGLELINE)
 	}
 }
 
@@ -721,7 +721,7 @@ func legendRows(c canvas, x, y, w float64, v view) {
 		c.roundGrad(x, ry, w, 28, 9, lighten(cTrack, 0.08), darken(cTrack, 0.12), 255)
 		c.borderA(x+0.4, ry+0.4, w-0.8, 27.2, 9, lighten(cBorder, 0.1), 180, 1)
 		statusDot(c, x+18, ry+14, 4.2, r.cl)
-		c.textFit(r.text, x+32, ry, w-40, 28, 11, fMedium, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
+		c.textFit(r.text, x+32, ry, w-40, 28, 12.5, fMedium, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
 	}
 }
 
@@ -735,11 +735,11 @@ func layoutFull(c canvas, w, h float64, v view) {
 
 	x, y := splitX+13, h/2-46
 	rw := w - x - 12
-	c.textFit(cityQueue(v), x, y, rw, 15, 11, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
+	c.textFit(cityQueue(v), x, y, rw, 16, 12.5, fMedium, cMuted, DT_LEFT|DT_SINGLELINE)
 	statusDot(c, x+5, y+28, 4.4, statusColor(v))
-	c.textFit(statusTitle(v), x+16, y+18, rw-16, 18, 12.5, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
+	c.textFit(statusTitle(v), x+16, y+17, rw-16, 19, 14, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
 	c.textFit(bigValue(v), x, y+36, rw, 32, 23, fBold, cText, DT_LEFT|DT_SINGLELINE)
-	c.textFit(nextEventText(v), x, y+70, rw, 17, 12, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	c.textFit(nextEventText(v), x, y+70, rw, 18, 13.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 }
 
 // barsCard — общая сетка «Свечения» и «Шкалы»: шапка, отсчёт, шкала, часы.
@@ -747,9 +747,9 @@ func barsCard(c canvas, w float64, v view, title, status string, size float64, f
 	p := 15.0
 	pw := pillWidth(c, status, filled)
 	statusPill(c, w-p-pw, 11, status, statusColor(v), filled, filled)
-	c.textFit(title, p, 16, w-2*p-pw-8, 16, size, fSemibold, cMuted, DT_LEFT|DT_SINGLELINE)
+	c.textFit(title, p, 15, w-2*p-pw-8, 17, size+1.5, fSemibold, cMuted, DT_LEFT|DT_SINGLELINE)
 	c.textFit(bigValue(v), p, 35, w-2*p, 34, 25, fBold, cText, DT_LEFT|DT_SINGLELINE)
-	c.textFit(nextEventText(v), p, 69, w-2*p, 17, 12, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	c.textFit(nextEventText(v), p, 69, w-2*p, 18, 13.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 	drawBars(c, p, 92, w-2*p, 22, v)
 	hourLabelsAt(c, p, 122, w-2*p, v, hours)
 }
@@ -764,8 +764,8 @@ func layoutMedium(c canvas, w, h float64, v view) {
 	cy := h / 2
 	statusDot(c, 28, cy, 12, statusColor(v))
 	c.polyFill(boltPts(28, cy, 7), 0xFFFFFF, 255)
-	c.textFit(statusTitle(v), 47, cy-17, 104, 17, 12, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
-	c.textFit(cityQueue(v), 47, cy+1, 104, 14, 9.5, fRegular, cMuted, DT_LEFT|DT_SINGLELINE)
+	c.textFit(statusTitle(v), 47, cy-18, 106, 18, 13, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
+	c.textFit(cityQueue(v), 47, cy+2, 106, 15, 11, fRegular, cMuted, DT_LEFT|DT_SINGLELINE)
 
 	barsW := 84.0
 	bx := 158.0
@@ -778,7 +778,7 @@ func layoutMedium(c canvas, w, h float64, v view) {
 			sub = "до завтра, " + v.untilClock
 		}
 	}
-	c.textFit(sub, bx, cy+2, bw, 14, 10, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	c.textFit(sub, bx, cy+2, bw, 15, 11.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 	drawBars(c, w-barsW-18, cy-11, barsW, 19, v)
 }
 
@@ -788,7 +788,7 @@ func layoutMini(c canvas, w, h float64, v view) {
 	pw := pillWidth(c, statusTitle(v), false)
 	statusPill(c, w-p-pw, 10, statusTitle(v), statusColor(v), true, false)
 	statusDot(c, p+5, 23, 4.4, statusColor(v))
-	c.textFit(cityQueue(v), p+16, 15, w-2*p-16-pw-8, 16, 12, fMedium, cText, DT_LEFT|DT_SINGLELINE)
+	c.textFit(cityQueue(v), p+16, 14, w-2*p-16-pw-8, 17, 13, fMedium, cText, DT_LEFT|DT_SINGLELINE)
 
 	py, ph := 43.0, 106.0
 	c.roundA(p, py+1.4, w-2*p, ph, 14, 0x000000, 55)
@@ -797,7 +797,7 @@ func layoutMini(c canvas, w, h float64, v view) {
 
 	ip := p + 13
 	c.textFit(bigValue(v), ip, py+4, w-2*ip, 32, 23, fBold, cText, DT_LEFT|DT_SINGLELINE)
-	c.textFit(nextEventText(v), ip, py+36, w-2*ip, 17, 12, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
+	c.textFit(nextEventText(v), ip, py+35, w-2*ip, 18, 13.5, fMedium, cAmber, DT_LEFT|DT_SINGLELINE)
 	drawBars(c, ip, py+58, w-2*ip, 22, v)
 	hourLabelsAt(c, ip, py+88, w-2*ip, v, []int{0, 6, 12, 18, 24})
 
@@ -826,13 +826,13 @@ func drawNotice(c canvas, w, h float64) {
 	if notice == "" || time.Now().After(noticeUntil) {
 		return
 	}
-	bw := c.measure(notice, 9.5, fMedium) + 22
+	bw := c.measure(notice, 10.5, fMedium) + 24
 	if bw > w-10 {
 		bw = w - 10
 	}
 	bx := (w - bw) / 2
-	by := h - 21
-	c.roundA(bx, by, bw, 16, 8, darken(tBg, 0.35), 240)
-	c.borderA(bx, by, bw, 16, 8, lighten(cBorder, 0.1), 210, 1)
-	c.text(notice, bx, by+1, bw, 14, 9.5, fMedium, cText, DT_CENTER|DT_SINGLELINE)
+	by := h - 22
+	c.roundA(bx, by, bw, 17, 8, darken(tBg, 0.35), 240)
+	c.borderA(bx, by, bw, 17, 8, lighten(cBorder, 0.1), 210, 1)
+	c.text(notice, bx, by+1, bw, 15, 10.5, fMedium, cText, DT_CENTER|DT_SINGLELINE)
 }

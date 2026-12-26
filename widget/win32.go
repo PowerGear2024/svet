@@ -127,7 +127,8 @@ func wptr(s string) uintptr {
 
 // ---------- масштаб DPI ----------
 
-var scale = 1.0
+var scale = 1.0    // итоговый множитель = DPI × пользовательский размер
+var dpiScale = 1.0 // только DPI монитора
 
 func S(v float64) int      { return int(math.Round(v * scale)) }
 func px(v float64) float64 { return v * scale }
@@ -135,9 +136,23 @@ func px(v float64) float64 { return v * scale }
 func setupDPI() {
 	call(pSetDpiCtx, ^uintptr(3)) // -4 = PER_MONITOR_AWARE_V2
 	if d := call(pGetDpiForSystem); d >= 72 {
-		scale = float64(d) / 96
+		dpiScale = float64(d) / 96
 	}
+	scale = dpiScale
 }
+
+// sizeMuls — множитель размера по cfg.Scale (1..5), 3 = обычный (1.0).
+var sizeMuls = [6]float64{0, 0.85, 0.92, 1.0, 1.18, 1.4}
+
+func sizeMul(s int) float64 {
+	if s >= 1 && s <= 5 {
+		return sizeMuls[s]
+	}
+	return 1.0
+}
+
+// applyUIScale — пересчитать итоговый scale из DPI и выбранного пользователем размера.
+func applyUIScale() { scale = dpiScale * sizeMul(cfg.Scale) }
 
 // ---------- константы ----------
 

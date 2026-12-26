@@ -81,6 +81,7 @@ func main() {
 
 	gdipStart()
 	loadConfig()
+	applyUIScale() // размер виджета из настроек — до первого расчёта габаритов
 	uiFace = fontFace(cfg.Font)
 	newsAfter = time.Now().Add(4 * time.Second)
 	if newsPending {
@@ -193,6 +194,7 @@ func selfTest() (code int) {
 	setupDPI()
 	gdipStart()
 	loadConfig()
+	applyUIScale()
 	uiFace = fontFace(cfg.Font)
 	for n := 1; n <= 6; n++ {
 		cfg.Layout = n

@@ -15,7 +15,7 @@ type wconfig struct {
 	City      string `json:"city"`
 	Queue     string `json:"queue"`
 	Layout    int    `json:"layout"`  // 1..5 — вид виджета
-	Scale     int    `json:"scale"`   // 1..5 — дизайн шкалы
+	Scale     int    `json:"size,omitempty"` // 1..5 — размер виджета (1 мелкий … 3 обычный … 5 огромный)
 	Theme     int    `json:"theme"`   // 1..5 — цвет
 	Opacity   int    `json:"opacity"` // 40..100 — непрозрачность, %
 	NotifyMin int    `json:"notify"`  // 0=выкл; за сколько минут предупреждать об отключении
@@ -31,7 +31,7 @@ type wconfig struct {
 	Copies    string `json:"copies_checked,omitempty"` // exe, для которого поиск копий уже был
 }
 
-var cfg = wconfig{City: "uzh", Queue: "5.2", Layout: 1, Scale: 1, Theme: 1, Opacity: 100, NotifyMin: 15, X: -1, Y: -1, SeenVer: wgtVer}
+var cfg = wconfig{City: "uzh", Queue: "5.2", Layout: 1, Scale: 3, Theme: 1, Opacity: 100, NotifyMin: 15, X: -1, Y: -1, SeenVer: wgtVer}
 
 func cfgPath() string {
 	base, err := os.UserConfigDir()

@@ -587,13 +587,13 @@ func drawWeatherContent(c canvas, w, h float64, ws weatherState, note string) {
 	}
 
 	if h < 84 { // узкая строка (layout «строка»): боксы разведены, с усечением «…»
-		c.textFit(city, 16, 0, w*0.40-22, h, 12.5, fSemibold, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
-		c.text(temp, w*0.42, 0, w*0.22, h, 15, fBold, cText, DT_RIGHT|DT_SINGLELINE|DT_VCENTER)
+		c.textFit(city, 16, 0, w*0.40-22, h, 13.5, fSemibold, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
+		c.text(temp, w*0.42, 0, w*0.22, h, 16, fBold, cText, DT_RIGHT|DT_SINGLELINE|DT_VCENTER)
 		right := label
 		if note != "" {
 			right = note
 		}
-		c.textFit(right, w*0.66, 0, w*0.34-16, h, 10.5, fMedium, cMuted, DT_RIGHT|DT_SINGLELINE|DT_VCENTER)
+		c.textFit(right, w*0.66, 0, w*0.34-16, h, 12, fMedium, cMuted, DT_RIGHT|DT_SINGLELINE|DT_VCENTER)
 		return
 	}
 	ts := h * 0.30
@@ -601,7 +601,7 @@ func drawWeatherContent(c canvas, w, h float64, ws weatherState, note string) {
 		ts = 46
 	}
 	// город — textFit, чтобы длинное имя/широкий шрифт не вылезли за карточку
-	c.textFit(city, 10, h*0.07, w-20, 16, 12, fSemibold, cMuted, DT_CENTER|DT_SINGLELINE)
+	c.textFit(city, 10, h*0.07, w-20, 18, 13.5, fSemibold, cMuted, DT_CENTER|DT_SINGLELINE)
 
 	// иконка + температура одной центрированной группой (подняли с 0.44 до 0.37,
 	// чтобы убрать пустую полосу между городом и температурой)
@@ -615,36 +615,78 @@ func drawWeatherContent(c canvas, w, h float64, ws weatherState, note string) {
 	drawWeatherIcon(c, x0+iconW*0.5, cyRow, iconR, ws.cond, ws.isDay)
 	c.text(temp, x0+iconW+gap, cyRow-ts*0.85, tw+8, ts*1.7, ts, fBold, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
 
-	c.textFit(label, 10, h*0.58, w-20, 18, 13, fMedium, cText, DT_CENTER|DT_SINGLELINE)
+	c.textFit(label, 10, h*0.56, w-20, 20, 15, fMedium, cText, DT_CENTER|DT_SINGLELINE)
 
 	// инфо-строка (ветер + восход/закат): показываем уже загруженные данные, если
 	// по высоте есть место. Это убирает пустоту и повышает информативность.
 	yHilo := h * 0.80
-	if note == "" && h >= 118 {
-		if info := weatherExtra(ws); info != "" {
-			c.textFit(info, 10, h*0.72, w-20, 14, 10, fRegular, cMuted, DT_CENTER|DT_SINGLELINE)
-			yHilo = h * 0.87
-		}
+	if note == "" && h >= 118 && ws.sunriseMin >= 0 && ws.sunsetMin >= 0 {
+		drawWeatherExtra(c, w/2, h*0.745, w-20, ws, cMuted)
+		yHilo = h * 0.87
 	}
-	c.textFit(hilo, 10, yHilo, w-20, 15, 11, fRegular, cMuted, DT_CENTER|DT_SINGLELINE)
+	c.textFit(hilo, 10, yHilo, w-20, 18, 13.5, fRegular, cMuted, DT_CENTER|DT_SINGLELINE)
 }
 
-// weatherExtra — компактная строка из уже загруженных метеоданных: ветер и
-// время восхода/заката. Пусто, если данных нет.
-func weatherExtra(ws weatherState) string {
-	s := ""
-	if ws.windKmh >= 1 {
-		s = fmt.Sprintf("ветер %.0f км/ч", ws.windKmh)
-	}
-	if ws.sunriseMin >= 0 && ws.sunsetMin >= 0 {
-		sun := fmt.Sprintf("\u2191%s \u2193%s", hhmm(ws.sunriseMin), hhmm(ws.sunsetMin))
-		if s != "" {
-			s += "   " + sun
-		} else {
-			s = sun
+// drawWeatherExtra — строка «⛅восход · ⛅заход» с рисованными иконками восхода и
+// заката вместо стрелок. Центрируется по cx, вписывается в maxW (кегль
+// уменьшается, если не влезает).
+func drawWeatherExtra(c canvas, cx, cy, maxW float64, ws weatherState, cl col) {
+	rise, set := hhmm(ws.sunriseMin), hhmm(ws.sunsetMin)
+
+	size := 13.5
+	for {
+		ic := size * 0.95   // ширина иконки восхода/заката
+		gTxt := size * 0.28 // зазор иконка→время
+		gSeg := size * 1.1  // зазор между восходом и закатом
+		total := ic + gTxt + c.measure(rise, size, fRegular) + gSeg + ic + gTxt + c.measure(set, size, fRegular)
+		if total > maxW && size > 9 {
+			size -= 0.5
+			continue
 		}
+		x := cx - total/2
+		drawText := func(s string) {
+			tw := c.measure(s, size, fRegular)
+			c.text(s, x, cy-size, tw+2, size*2, size, fRegular, cl, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
+			x += tw
+		}
+		drawSunGlyph(c, x+ic*0.5, cy, size*0.5, true, cl)
+		x += ic + gTxt
+		drawText(rise)
+		x += gSeg
+		drawSunGlyph(c, x+ic*0.5, cy, size*0.5, false, cl)
+		x += ic + gTxt
+		drawText(set)
+		return
 	}
-	return s
+}
+
+// drawSunGlyph — иконка восхода (rise) или заката: верхняя половина солнца над
+// линией горизонта и стрелка направления. (x,y) — центр, s — полувысота.
+func drawSunGlyph(c canvas, x, y, s float64, rise bool, cl col) {
+	base := y + s*0.5 // линия горизонта
+	r := s * 0.74
+	// половина солнца (верхняя дуга) — заливка; polyFill требует px-координаты
+	const n = 12
+	pts := make([]pointF, 0, n+1)
+	for i := 0; i <= n; i++ {
+		a := math.Pi + math.Pi*float64(i)/float64(n)
+		pts = append(pts, pointF{float32(px(x + r*math.Cos(a))), float32(px(base + r*math.Sin(a)))})
+	}
+	c.polyFill(pts, cl, 255)
+	// линия горизонта
+	c.line(x-s*1.1, base, x+s*1.1, base, s*0.16, cl, 255)
+	// стрелка направления
+	if rise { // над солнцем, вверх
+		ay := y - s*0.5
+		c.line(x, ay+s*0.55, x, ay-s*0.35, s*0.16, cl, 255)
+		c.line(x-s*0.4, ay, x, ay-s*0.35, s*0.16, cl, 255)
+		c.line(x+s*0.4, ay, x, ay-s*0.35, s*0.16, cl, 255)
+	} else { // под горизонтом, вниз
+		ay := base + s*0.5
+		c.line(x, ay-s*0.5, x, ay+s*0.4, s*0.16, cl, 255)
+		c.line(x-s*0.4, ay+s*0.05, x, ay+s*0.4, s*0.16, cl, 255)
+		c.line(x+s*0.4, ay+s*0.05, x, ay+s*0.4, s*0.16, cl, 255)
+	}
 }
 
 // ---------- рисованные иконки погоды ----------

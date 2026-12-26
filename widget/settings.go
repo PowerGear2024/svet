@@ -48,7 +48,7 @@ const (
 // логические размеры окна и сетки (компактно, но читабельно)
 const (
 	stW    = 392.0
-	stH    = 558.0 // +1 ряд тумблеров («Спокойный фон»)
+	stH    = 590.0 // +ряд «Размер»
 	stPad  = 16.0
 	ctrlW  = 194.0
 	rowH   = 26.0
@@ -83,6 +83,7 @@ const (
 	fCity = iota
 	fQueue
 	fView
+	fSize
 	fFont
 	fNotify
 )
@@ -578,6 +579,8 @@ func drawSettingsUI(c canvas) {
 	y += rowGap
 	drawDrop(c, y, "Вид виджета", layoutTitle(p.Layout), fView)
 	y += rowGap
+	drawDrop(c, y, "Размер", sizeNames[p.Scale], fSize)
+	y += rowGap
 	drawDrop(c, y, "Шрифт", fontTitle(p.Font), fFont)
 	y += rowGap
 	drawDrop(c, y, "Напоминание", notifyLabel(p.NotifyMin), fNotify)
@@ -678,6 +681,8 @@ func fieldItems(f int) []string {
 		return out
 	case fView:
 		return layoutNames[1:]
+	case fSize:
+		return sizeNames[1:]
 	case fFont:
 		out := make([]string, len(fontChoices))
 		for i, fc := range fontChoices {
@@ -711,6 +716,8 @@ func fieldSel(f int) int {
 		}
 	case fView:
 		return p.Layout - 1
+	case fSize:
+		return p.Scale - 1
 	case fFont:
 		for i, fc := range fontChoices {
 			if fc.face == fontFace(p.Font) {
@@ -750,6 +757,10 @@ func fieldPick(f, idx int) {
 		}
 	case fView:
 		settings.pending.Layout = idx + 1
+	case fSize:
+		if idx >= 0 && idx < 5 {
+			settings.pending.Scale = idx + 1
+		}
 	case fFont:
 		if idx >= 0 && idx < len(fontChoices) {
 			settings.pending.Font = fontChoices[idx].face
@@ -1046,6 +1057,7 @@ func settingsApply() {
 	cfg.City, cfg.Queue = p.City, p.Queue
 	cfg.Layout, cfg.Theme, cfg.Opacity, cfg.NotifyMin = p.Layout, p.Theme, p.Opacity, p.NotifyMin
 	cfg.Font, cfg.Mute, cfg.Accent = p.Font, p.Mute, p.Accent
+	cfg.Scale = p.Scale
 	cfg.CalmBg, calmBg = p.CalmBg, p.CalmBg
 	if changedCity {
 		sched = scheds[cfg.City]
@@ -1063,6 +1075,7 @@ func settingsApply() {
 	}
 	refreshBoltCursor()
 	applyBoltCursor()
+	applyUIScale() // размер мог измениться — пересчитать scale до resize
 	lay.ok = false
 	resizeWindow()
 	if changedCity {
