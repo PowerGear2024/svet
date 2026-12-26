@@ -28,6 +28,7 @@ var (
 	lastCursorTick time.Time
 	fetching       bool
 	fetchOK        bool
+	fetchNoData    bool // источник ответил, но графика на сегодня нет (не обрыв связи)
 	fetchFails     int
 	lastFetchDay   string
 	autoOn         atomic.Bool // автозагрузка включена (опрос schtasks медленный)
@@ -53,6 +54,9 @@ func main() {
 		os.Stdout.WriteString(wgtVer + "\n")
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--selftest" {
+		os.Exit(selfTest()) // проверка боеготовности перед заменой exe (см. swapSelf)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--snapshot" {
 		dir := "snap"
 		if len(os.Args) > 2 {
@@ -60,6 +64,15 @@ func main() {
 		}
 		gdipStart()
 		runSnapshot(dir)
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--wsnap" {
+		dir := "wsnap"
+		if len(os.Args) > 2 {
+			dir = os.Args[2]
+		}
+		gdipStart()
+		runWeatherSnap(dir)
 		return
 	}
 	if len(os.Args) > 2 && os.Args[1] == "--import-alert-keys" {
@@ -77,6 +90,7 @@ func main() {
 
 	gdipStart()
 	loadConfig()
+	uiFace = fontFace(cfg.Font)
 	newsAfter = time.Now().Add(4 * time.Second)
 	if newsPending {
 		saveConfig() // рассказываем один раз, даже если виджет сразу закроют
@@ -121,6 +135,8 @@ func main() {
 	renderWindow()
 	call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
 	call(pSetWindowPos, winHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
+	createShadow(hinst)      // парящая тень — отдельное окно позади виджета
+	syncShadow(time.Now())
 	initFrameRate() // цель — частота монитора (максимум на мощных)
 
 	lastUpd = time.Now()
@@ -128,7 +144,6 @@ func main() {
 	// Тяжёлые/сетевые операции — в фоне, чтобы окно появлялось мгновенно
 	// даже на слабых ПК (ничего из этого не задерживает запуск).
 	go refresh()
-	go refreshWeather()
 	go checkUpdate(false)
 	go startupBackground()
 	go searchCopiesOnce()
@@ -143,13 +158,74 @@ func main() {
 			call(pTranslateMessage, uintptr(unsafe.Pointer(&msg)))
 			call(pDispatchMessage, uintptr(unsafe.Pointer(&msg)))
 		}
-		start := time.Now()
-		housekeep(start)
-		t0 := time.Now()
-		renderWindow()
-		noteFrameCost(time.Since(t0))
-		waitFrame(start)
+		frameOnce()
 	}
+}
+
+// frameOnce — одна итерация кадра под recover: паника в housekeep/renderWindow/
+// composeFrame (напр. индексация на неожиданном макете или чужих данных) не валит
+// процесс — кадр пропускается, виджет живёт дальше.
+func frameOnce() {
+	defer func() { _ = recover() }()
+	start := time.Now()
+	housekeep(start)
+	if settings.anim {
+		animTick() // морфинг открытия/закрытия настроек — в такт монитору, плавно
+	}
+	t0 := time.Now()
+	renderWindow()
+	noteFrameCost(time.Since(t0))
+	switch {
+	case settings.anim:
+		waitFrame(start) // морфинг настроек — плавно, в такт монитору
+	case widgetHidden || (calmBg && !widgetBusy(start)):
+		idleWait() // настройки открыты и статичны, либо спокойный фон в простое — спим
+	case widgetBusy(start):
+		waitFrame(start) // перетаскивание/курсор/тревога/уведомление — полная частота
+	default:
+		waitFrameBg(start) // живой фон в простое — не ниже bgTargetFPS
+	}
+}
+
+// selfTest — проверка боеготовности нового exe (режим --selftest, см. swapSelf):
+// поднимает GDI+, конфиг, шрифты и собирает кадр КАЖДОЙ раскладки (compose→
+// buildView→drawContent — главный источник возможной паники на макете). 0 — успех;
+// паника или сбой → ненулевой код, и swapSelf откажется ставить битый exe. Окна
+// и сети не трогаем: это процесс-проба, которому нельзя ложно падать.
+func selfTest() (code int) {
+	defer func() {
+		if r := recover(); r != nil {
+			code = 3
+		}
+	}()
+	runtime.LockOSThread()
+	setupDPI()
+	gdipStart()
+	loadConfig()
+	uiFace = fontFace(cfg.Font)
+	for n := 1; n <= 6; n++ {
+		cfg.Layout = n
+		resizeDims()
+		s := getSurf(winW, winH)
+		composeFrame(s, 0)
+	}
+	return 0
+}
+
+// widgetBusy — что-то движется и требует плавной перерисовки: перетаскивание,
+// курсор над виджетом (анимация молнии), тревога или всплывающее уведомление.
+func widgetBusy(now time.Time) bool {
+	if dragging || cursorOverWidget() || alertShow.active(now) {
+		return true
+	}
+	_, until := currentNotice()
+	return now.Before(until)
+}
+
+// idleWait — сон в простое: поток ждёт ввода (клик, движение мыши, таймер) или
+// короткого таймаута (~7 проходов/с хватает, чтобы вовремя сменить минуту).
+func idleWait() {
+	call(pMsgWaitEx, 0, 0, 150, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
 }
 
 // ---------- частота кадров ----------
@@ -192,9 +268,15 @@ func frameStep(hz int, costMs float64) int {
 	return max(1, min(step, hz/60))
 }
 
-// waitFrame ждёт обновления экрана вместе с композитором Windows.
-func waitFrame(start time.Time) {
-	n := frameStep(screenHz, renderEMA)
+// bgTargetFPS — нижняя граница частоты ЖИВОГО ФОНА (погода, ореол) в простое.
+// По ТЗ фон не опускается ниже 60 к/с: на мониторах 60 Гц идёт полная частота,
+// на 120/144/240 — кратно обновлению экрана, но не ниже 60. Экономия CPU — через
+// опцию «Спокойный фон» (замирает), а не через общий троттлинг. Частота всегда
+// кратна DwmFlush (целое число обновлений экрана) → плавно, без рывков.
+const bgTargetFPS = 60
+
+// presentAfter ждёт n обновлений экрана вместе с композитором Windows.
+func presentAfter(start time.Time, n int) {
 	for i := 0; i < n; i++ {
 		if call(pDwmFlush) != 0 {
 			break
@@ -206,6 +288,22 @@ func waitFrame(start time.Time) {
 	if left := want - time.Since(start); left > want/2 {
 		time.Sleep(left)
 	}
+}
+
+// waitFrame — полная частота (в такт монитору), для взаимодействия и морфинга.
+func waitFrame(start time.Time) { presentAfter(start, frameStep(screenHz, renderEMA)) }
+
+// waitFrameBg — живой фон в простое: не чаще bgTargetFPS. Шаг кратен обновлению
+// экрана, поэтому движение остаётся плавным, а кадров (и работы CPU) — в разы меньше.
+func waitFrameBg(start time.Time) {
+	n := frameStep(screenHz, renderEMA)
+	// Шаг — целочисленное деление (округление вниз): частота фона всегда НЕ НИЖЕ
+	// bgTargetFPS и кратна обновлению экрана. 60 Гц→30, 120→30, 144→36, 240→30 к/с.
+	// Кратность = каждый кадр ложится точно на обновление монитора → без рывков.
+	if capN := screenHz / bgTargetFPS; capN > n {
+		n = capN
+	}
+	presentAfter(start, n)
 }
 
 func housekeep(now time.Time) {
@@ -221,9 +319,7 @@ func housekeep(now time.Time) {
 	if fetchDue() {
 		go refresh() // проверка графиков каждые 30 минут
 	}
-	if weatherDue() {
-		go refreshWeather() // погода тоже раз в 30 минут
-	}
+	weatherHousekeep(now) // погода выбранного города (для экрана «нет отключений»)
 	if time.Since(lastUpd) > time.Hour { // тихая проверка обновлений раз в час
 		lastUpd = time.Now()
 		go checkUpdate(false)
@@ -310,6 +406,7 @@ func refresh() {
 		s, err := safeFetch(city, now)
 		mu.Lock()
 		ok := err == nil && s != nil
+		noData := !ok && isNoData(err)
 		if ok {
 			scheds[city] = s
 		}
@@ -317,10 +414,15 @@ func refresh() {
 			mu.Unlock()
 			continue
 		}
-		fetchOK = ok
-		if ok {
+		fetchOK, fetchNoData = ok, noData
+		switch {
+		case ok:
 			sched, fetchFails = s, 0
-		} else {
+		case noData:
+			// «графика на сегодня нет» — это не сбой связи: показываем «Нет графика»/
+			// погоду, стираем прежнее расписание и не наращиваем backoff.
+			sched, fetchFails = nil, 0
+		default:
 			fetchFails++
 		}
 		fetching, lastFetch, lastFetchDay = false, time.Now(), dayKey(now)
@@ -341,10 +443,11 @@ func safeFetch(city string, now time.Time) (s *Sched, err error) {
 }
 
 // fetchPending — ответа сети для этого города ещё не было, ни удачного, ни ошибки.
+// «Графика нет» (noData) — это уже ответ, не ожидание.
 func fetchPending() bool {
 	mu.Lock()
 	defer mu.Unlock()
-	return !fetchOK && fetchFails == 0
+	return !fetchOK && !fetchNoData && fetchFails == 0
 }
 
 func fetchFailed() bool {
@@ -359,8 +462,8 @@ func fetchDue() bool {
 	if fetching || lastFetch.IsZero() {
 		return false
 	}
-	if fetchOK && lastFetchDay != dayKey(time.Now()) {
-		return true // наступили новые сутки
+	if (fetchOK || fetchNoData) && lastFetchDay != dayKey(time.Now()) {
+		return true // наступили новые сутки — перечитать график
 	}
 	return time.Since(lastFetch) > fetchWaitLocked()
 }
@@ -369,7 +472,7 @@ func fetchDue() bool {
 // При неудачах пауза растёт (2,4,8,16,30 мин) и упирается в 30 — чтобы при
 // недоступном источнике не долбить сеть и не грузить систему.
 func fetchWaitLocked() time.Duration {
-	if fetchOK {
+	if fetchOK || fetchNoData { // «нет графика» — не сбой, обычная пауза 30 мин
 		return 30 * time.Minute
 	}
 	d := time.Duration(1<<min(fetchFails, 5)) * time.Minute
@@ -386,6 +489,10 @@ func cursorPos() (int, int) {
 }
 
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	// Паника в оконной процедуре проходит через границу Go→C-коллбэка (NewCallback) —
+	// Go это запрещает, итог фатальный. Гасим recover'ом: сообщение считается
+	// обработанным (0), виджет живёт.
+	defer func() { _ = recover() }()
 	switch msg {
 	case WM_TIMER: // только пока открыто меню
 		housekeep(time.Now())
@@ -417,7 +524,7 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case WM_RBUTTONUP:
-		showMenu(hwnd)
+		openSettings()
 		return 0
 	case WM_COMMAND:
 		onCommand(int(wParam & 0xffff))

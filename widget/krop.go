@@ -18,40 +18,53 @@ const kropTG = "https://t.me/s/SvitloKropyvnytskyiMisto"
 
 var (
 	kropHeadRe  = regexp.MustCompile(`[Нн]а\s+(\d{1,2})\.(\d{1,2})\.(\d{4})`)
+	kropDateRe  = regexp.MustCompile(`(\d{1,2})\.(\d{1,2})\.(\d{4})`)
 	kropQueueRe = regexp.MustCompile(`(?mi)^\s*Черга\s+(\d+\.\d+)\s*:\s*(.*)$`)
 	kropSpanRe  = regexp.MustCompile(`(\d{1,2})\s*[-–—]\s*(\d{1,2})`)
-	kropNoneRe  = regexp.MustCompile(`(?i)(ГПВ|погодинн\S+\s+відключен\S+)[^.\n]{0,80}?(не\s+застосов|скасов|не\s+буд|відмін)`)
+	kropNoneRe  = regexp.MustCompile(`(?i)(ГПВ|погодинн\S+\s+відключен\S+)[^.\n]{0,80}?(не\s+застосов|скасов|не\s+буд|відмін)|(не\s+застосов|скасов|відмін)\S*[^.\n]{0,80}?(ГПВ|погодинн\S+\s+відключен\S+)`)
 )
 
 // kropParse — разобрать один пост: дата графика и отключения по очередям.
 // ok=false — это не пост с графиком. empty=true — явно сказано, что ГПВ не применяются.
 func kropParse(text string) (date string, q map[string][]Interval, empty, ok bool) {
-	h := kropHeadRe.FindStringSubmatch(text)
-	if h == nil {
-		return "", nil, false, false
+	toDate := func(dm []string) string {
+		d, _ := strconv.Atoi(dm[1])
+		m, _ := strconv.Atoi(dm[2])
+		y, _ := strconv.Atoi(dm[3])
+		return time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.Local).Format("2006-01-02")
 	}
-	d, _ := strconv.Atoi(h[1])
-	m, _ := strconv.Atoi(h[2])
-	y, _ := strconv.Atoi(h[3])
-	date = time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.Local).Format("2006-01-02")
-	q = map[string][]Interval{}
-	for _, mm := range kropQueueRe.FindAllStringSubmatch(text, -1) {
-		var iv []Interval
-		for _, sp := range kropSpanRe.FindAllStringSubmatch(mm[2], -1) {
-			a, _ := strconv.Atoi(sp[1])
-			b, _ := strconv.Atoi(sp[2])
-			if b <= a || a < 0 || b > 24 {
-				continue
+	// Пост с графиком: «На DD.MM.YYYY … Черга 1.1: 16-18 …».
+	if h := kropHeadRe.FindStringSubmatch(text); h != nil {
+		date = toDate(h)
+		q = map[string][]Interval{}
+		for _, mm := range kropQueueRe.FindAllStringSubmatch(text, -1) {
+			var iv []Interval
+			for _, sp := range kropSpanRe.FindAllStringSubmatch(mm[2], -1) {
+				a, _ := strconv.Atoi(sp[1])
+				b, _ := strconv.Atoi(sp[2])
+				if b <= a || a < 0 || b > 24 {
+					continue
+				}
+				iv = append(iv, Interval{a * 60, b * 60})
 			}
-			iv = append(iv, Interval{a * 60, b * 60})
+			q[mm[1]] = mergeIv(iv)
 		}
-		q[mm[1]] = mergeIv(iv)
+		if len(q) > 0 {
+			return date, q, false, true
+		}
 	}
-	if len(q) > 0 {
-		return date, q, false, true
-	}
+	// Отмена ГПВ: «…ГПВ скасовано / не застосовуються…». Такой пост приходит
+	// отдельным сообщением без «На DD.MM.YYYY», поэтому дату берём из любого
+	// DD.MM.YYYY в тексте — иначе виджет не увидит отмену и покажет старый график.
 	if kropNoneRe.MatchString(text) {
-		return date, q, true, true
+		if date == "" {
+			if dm := kropDateRe.FindStringSubmatch(text); dm != nil {
+				date = toDate(dm)
+			}
+		}
+		if date != "" {
+			return date, map[string][]Interval{}, true, true
+		}
 	}
 	return "", nil, false, false
 }

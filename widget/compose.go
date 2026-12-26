@@ -1,7 +1,5 @@
 package main
 
-import "math"
-
 // Сборка кадра. Дорогая часть (карточка, текст, шкала — GDI/GDI+) рисуется
 // только когда меняется содержимое, то есть примерно раз в минуту. Каждый кадр
 // — это копия готовой картинки и несколько огоньков поверх пикселей.
@@ -9,6 +7,11 @@ import "math"
 // Огоньки лежат ПОЗАДИ содержимого. Чтобы не перерисовывать его, снимаем его на
 // чёрном и на белом: разница даёт прозрачность каждого канала (в том числе для
 // сглаживания ClearType), и свет огонька проходит ровно там, где виден фон.
+
+import (
+	"math"
+	"time"
+)
 
 // contentKey — всё, от чего зависит неподвижная часть кадра.
 type contentKey struct {
@@ -18,8 +21,11 @@ type contentKey struct {
 	notice string
 	failed bool
 	wait   bool // график ещё грузится
-	pstyle int  // выбранный фон панели (из cfg.PanelStyle)
 	w, h   int
+	wxOK   bool // погода загружена (влияет на содержимое, когда графика нет)
+	wxCond condKind
+	wxTemp int
+	wxDay  bool
 }
 
 type layers struct {
@@ -54,7 +60,36 @@ func currentKey(w, h int) contentKey {
 	}
 	c := cfgCopy()
 	c.X, c.Y, c.Opacity, c.NotifyMin, c.Copies = 0, 0, 0, 0, ""
-	return contentKey{now.Unix() / 60, c, currentSched(), n, fetchFailed(), fetchPending(), c.PanelStyle, w, h}
+	wx := weatherNow()
+	k := contentKey{minute: now.Unix() / 60, cfg: c, s: currentSched(), notice: n,
+		failed: fetchFailed(), wait: fetchPending(), w: w, h: h}
+	if wx.ok && wx.fetchedCity == cityID(c.City) {
+		k.wxOK, k.wxCond, k.wxTemp, k.wxDay = true, wx.cond, int(math.Floor(wx.tempC+0.5)), wx.isDay
+	}
+	return k
+}
+
+var (
+	keyCache   contentKey
+	keyCacheAt time.Time
+	keyCached  bool
+)
+
+// freshKey — ключ содержимого, пересчитываемый не чаще ~раз в 200 мс: сам расчёт
+// берёт несколько мьютексов (cfg, погода, график, уведомление, статус загрузки),
+// а содержимое меняется в минутном масштабе. Между пересчётами отдаём прошлый
+// ключ — на 60 к/с это убирает сотни лишних блокировок в секунду. В снапшоте
+// (snapNow) троттлинг выключен, чтобы кадр был точным.
+func freshKey(w, h int) contentKey {
+	if !snapNow.IsZero() {
+		return currentKey(w, h)
+	}
+	wall := time.Now()
+	if keyCached && keyCache.w == w && keyCache.h == h && wall.Sub(keyCacheAt) < 200*time.Millisecond {
+		return keyCache
+	}
+	keyCache, keyCacheAt, keyCached = currentKey(w, h), wall, true
+	return keyCache
 }
 
 func rasterize(s *surf, fill byte, draw func(canvas)) []byte {
@@ -75,20 +110,83 @@ func (l *layers) rebuild(s *surf, key contentKey) {
 	cardRadius = layoutRadius(n)
 	v := buildView(clock())
 	curMark = nowMark{}
+	if ws, ok := weatherShow(v); ok {
+		weatherAnim.active, weatherAnim.weatherDrivers = true, weatherDrive(ws)
+	} else {
+		weatherAnim.active = false
+	}
+	fontScale = fontScaleOf(key.cfg.Scale) // крупнее только текст, окно не меняется
 	l.build(s, key, w, h, func(c canvas) { drawCard(c, w, h) }, func(c canvas) { drawContent(c, n, w, h, v) })
+	fontScale = 1.0
 	l.mark, l.glow = curMark, statusColor(v)
+}
+
+// ssFactor — во сколько раз печатать слои крупнее для супер-сэмплинга. Печать
+// идёт один раз на смену содержимого, поэтому ×2 почти бесплатно, а края и текст
+// становятся заметно чётче (на 100% DPI больше нечему их сглаживать).
+var ssMax = 2 // максимум супер-сэмплинга (1 — выключить)
+
+func ssFactor(w, h int) int {
+	if ssMax > 1 && w > 0 && h > 0 && w*h*4 <= 9_000_000 {
+		return 2
+	}
+	return 1
+}
+
+// downsample усредняет блоки ss×ss (box-фильтр): сглаживает ступеньки кривых и
+// контуры букв. Берём только RGB — альфа кадра задаётся маской скругления.
+func downsample(src []byte, bw, bh, ss int) []byte {
+	dw, dh := bw/ss, bh/ss
+	out := make([]byte, dw*dh*4)
+	n := ss * ss
+	for y := 0; y < dh; y++ {
+		for x := 0; x < dw; x++ {
+			var b, g, r int
+			base := (y*ss*bw + x*ss) * 4
+			for yy := 0; yy < ss; yy++ {
+				p := base + yy*bw*4
+				for xx := 0; xx < ss; xx++ {
+					b += int(src[p])
+					g += int(src[p+1])
+					r += int(src[p+2])
+					p += 4
+				}
+			}
+			d := (y*dw + x) * 4
+			out[d], out[d+1], out[d+2] = byte(b/n), byte(g/n), byte(r/n)
+		}
+	}
+	return out
 }
 
 // build снимает карточку и содержимое и собирает из них готовую картинку.
 func (l *layers) build(s *surf, key contentKey, w, h float64, card, content func(canvas)) {
-	if s.dc == 0 {
-		s = getSurf(s.w, s.h) // рисовать надписи можно только на поверхности GDI
-	}
+	dw, dh := s.w, s.h
 	l.lw, l.lh = w, h
-	l.card = rasterize(s, 0, card)
-	black := rasterize(s, 0, content)
-	white := rasterize(s, 255, content)
-	l.mask = cornerCoverage(s.w, s.h, px(cardRadius))
+	var cardL, black, white []byte
+	if ss := ssFactor(dw, dh); ss > 1 {
+		bs := makeSurf(dw*ss, dh*ss) // печатаем крупнее на отдельной поверхности
+		old := scale
+		scale = old * float64(ss)
+		cardL = rasterize(bs, 0, card)
+		black = rasterize(bs, 0, content)
+		white = rasterize(bs, 255, content)
+		scale = old
+		bs.free()
+		cardL = downsample(cardL, dw*ss, dh*ss, ss)
+		black = downsample(black, dw*ss, dh*ss, ss)
+		white = downsample(white, dw*ss, dh*ss, ss)
+	} else {
+		bs := s
+		if bs.dc == 0 {
+			bs = getSurf(dw, dh) // рисовать надписи можно только на поверхности GDI
+		}
+		cardL = rasterize(bs, 0, card)
+		black = rasterize(bs, 0, content)
+		white = rasterize(bs, 255, content)
+	}
+	l.card = cardL
+	l.mask = cornerCoverage(dw, dh, px(cardRadius))
 	l.black, l.trans = black, white
 	l.base = make([]byte, len(black))
 	for i := 0; i < len(black); i += 4 {
@@ -149,43 +247,113 @@ func (l *layers) blend(s *surf, sp sprite, front bool) {
 	}
 }
 
-// composeFrame собирает кадр для момента t (секунды).
-func composeFrame(s *surf, t float64) {
-	if key := currentKey(s.w, s.h); !lay.ok || lay.key != key {
-		lay.rebuild(s, key)
+// blendStreak рисует струйку дождя позади содержимого: мягкий отрезок с
+// затуханием по расстоянию до него (как blend, но для линии, а не пятна).
+func (l *layers) blendStreak(s *surf, st streak) {
+	ax, ay := float32(px(st.x)), float32(px(st.y))
+	bx, by := float32(px(st.x+st.dx)), float32(px(st.y+st.len))
+	r := float32(px(st.w))
+	if r <= 0 {
+		return
 	}
-	copy(s.pix, lay.base)
-	// Анимируется ТОЛЬКО значок погоды — никаких осадков/вспышек/огоньков.
-	// Содержимое статично (готовый кадр), значок перерисовывается на момент t.
-	if animIcon.ok {
-		if wv := currentWeather(); wv.ok {
-			cv := newCanvas(s.dc)
-			cv.drawWxAnim(animIcon.name, t, animIcon.x, animIcon.y, animIcon.w, animIcon.h)
-			if animIcon.name == "snow" {
-				drawSnowUnderCloud(cv, animIcon.x, animIcon.y, animIcon.w, animIcon.h, t)
+	x0, x1 := max(0, int(min(ax, bx)-r)), min(s.w-1, int(max(ax, bx)+r)+1)
+	y0, y1 := max(0, int(min(ay, by)-r)), min(s.h-1, int(max(ay, by)+r)+1)
+	ch := [3]float32{float32(st.cl & 255), float32(st.cl >> 8 & 255), float32(st.cl >> 16 & 255)}
+	vx, vy := bx-ax, by-ay
+	len2 := vx*vx + vy*vy
+	if len2 < 1e-3 {
+		len2 = 1e-3
+	}
+	ir2, str := 1/(r*r), float32(st.a)
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			i := y*s.w + x
+			if l.mask[i] == 0 {
+				continue
 			}
-			call(pGdipFlush, cv.g, 1)
-			cv.done()
+			fx, fy := float32(x)+0.5-ax, float32(y)+0.5-ay
+			tt := (fx*vx + fy*vy) / len2
+			if tt < 0 {
+				tt = 0
+			} else if tt > 1 {
+				tt = 1
+			}
+			dx, dy := fx-tt*vx, fy-tt*vy
+			f := 1 - (dx*dx+dy*dy)*ir2
+			if f <= 0 {
+				continue
+			}
+			cov := float32(l.mask[i]) / 255
+			a := str * f * f
+			d := bayer[(y&3)<<2|x&3]
+			p := i * 4
+			for k := 0; k < 3; k++ {
+				add := (ch[k] - float32(l.card[p+k])) * a * cov * float32(l.trans[p+k]) / 255
+				q := float32(s.pix[p+k]) + add
+				if add != 0 {
+					q += d
+				}
+				s.pix[p+k] = byte(max(0, min(q, float32(l.mask[i]))))
+			}
 		}
 	}
 }
 
-// drawSnowUnderCloud — чёткие снежинки под облаком. В спрайте анимации их нет,
-// поэтому рисуем сами, иначе значок снега остаётся пустым облаком.
-func drawSnowUnderCloud(c canvas, x, y, w, h, t float64) {
-	flakes := [][2]float64{{0.30, 0.78}, {0.50, 0.88}, {0.70, 0.78}}
-	for i, f := range flakes {
-		bob := 1.1 * math.Sin(t*1.7+float64(i)*1.3)
-		drawSnowFlake(c, x+w*f[0], y+h*f[1]+bob, math.Max(2.4, w*0.075))
+// wash — вспышка молнии: тянет весь кадр к голубовато-белому с силой f (0..1).
+func (l *layers) wash(s *surf, f float32) {
+	tint := [3]float32{255, 250, 236} // BGR: синевы больше
+	for i := 0; i < s.w*s.h; i++ {
+		m := l.mask[i]
+		if m == 0 {
+			continue
+		}
+		cov := float32(m)
+		p := i * 4
+		for k := 0; k < 3; k++ {
+			q := float32(s.pix[p+k]) + (tint[k]*cov/255-float32(s.pix[p+k]))*f
+			s.pix[p+k] = byte(max(0, min(q, cov)))
+		}
 	}
 }
 
-func drawSnowFlake(c canvas, cx, cy, r float64) {
-	cl := col(0xD7F3FF)
-	for i := 0; i < 3; i++ {
-		a := float64(i) * math.Pi / 3
-		dx, dy := r*math.Cos(a), r*math.Sin(a)
-		c.line(cx-dx, cy-dy, cx+dx, cy+dy, math.Max(1.05, r*0.28), cl, 245)
+// composeFrame собирает кадр для момента t (секунды).
+// calmBg — спокойный фон: живые огоньки замирают, виджет простаивает (ниже CPU).
+var calmBg bool
+
+func composeFrame(s *surf, t float64) {
+	if calmBg {
+		t = 0 // огоньки и «дыхание» маркера замирают — кадр становится неподвижным
 	}
-	c.circleA(cx, cy, r*0.22, 0xFFFFFF, 255)
+	if key := freshKey(s.w, s.h); !lay.ok || lay.key != key {
+		lay.rebuild(s, key)
+	}
+	copy(s.pix, lay.base)
+	if weatherAnim.active {
+		for _, sp := range weatherSprites(weatherAnim.weatherDrivers, lay.lw, lay.lh, t) {
+			lay.blend(s, sp, false)
+		}
+		for _, st := range weatherStreaks(weatherAnim.rain, weatherAnim.wind, lay.lw, lay.lh, t) {
+			lay.blendStreak(s, st) // мягкий ореол струйки
+			// чёткое яркое ядро — капля читается резко (HD-вид), стоит почти ничего:
+			// струйка узкая, второй проход по той же тонкой области.
+			core := st
+			core.w *= 0.45
+			core.a = math.Min(st.a*1.3, 0.92)
+			core.cl = 0xEAF4FF
+			lay.blendStreak(s, core)
+		}
+		if weatherAnim.flash {
+			if f := lightningFlash(t); f > 0 {
+				lay.wash(s, float32(f*0.6))
+			}
+		}
+	} else {
+		for _, sp := range ambientSprites(lay.lw, lay.lh, t, lay.glow) {
+			lay.blend(s, sp, false)
+		}
+	}
+	if lay.mark.ok {
+		p := 0.5 + 0.5*math.Sin(t*math.Pi*0.8)
+		lay.blend(s, sprite{lay.mark.x, lay.mark.y, 9 + 4*p, 0.20 + 0.25*p, cText}, true)
+	}
 }

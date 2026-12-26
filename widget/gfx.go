@@ -39,33 +39,7 @@ var (
 	pGdipCreateLineBrush  = gdiplus.NewProc("GdipCreateLineBrush")
 	pGdipSetClipRect      = gdiplus.NewProc("GdipSetClipRect")
 	pGdipResetClip        = gdiplus.NewProc("GdipResetClip")
-	pGdipCreateBitmapS0   = gdiplus.NewProc("GdipCreateBitmapFromScan0")
-	pGdipDrawImageRectI   = gdiplus.NewProc("GdipDrawImageRectI")
-	pGdipDrawImageRectR   = gdiplus.NewProc("GdipDrawImageRectRectI")
-	pGdipSetInterpolation = gdiplus.NewProc("GdipSetInterpolationMode")
 )
-
-// image рисует картинку (иконку) целиком в прямоугольник x,y,w,h логических единиц.
-func (c canvas) image(bm uintptr, x, y, w, h float64) {
-	if bm == 0 {
-		return
-	}
-	call(pGdipSetInterpolation, c.g, 7) // HighQualityBicubic
-	call(pGdipDrawImageRectI, c.g, bm, uintptr(int32(S(x))), uintptr(int32(S(y))), uintptr(int32(S(w))), uintptr(int32(S(h))))
-}
-
-// imageFrame рисует кадр спрайт-листа: прямоугольник [sx..sx+sw) из картинки
-// в прямоугольник x,y,w,h. Для покадровой анимации иконок.
-func (c canvas) imageFrame(bm uintptr, sx, sy, sw, sh int, x, y, w, h float64) {
-	if bm == 0 {
-		return
-	}
-	call(pGdipSetInterpolation, c.g, 7)
-	call(pGdipDrawImageRectR, c.g, bm,
-		uintptr(int32(S(x))), uintptr(int32(S(y))), uintptr(int32(S(w))), uintptr(int32(S(h))),
-		uintptr(int32(sx)), uintptr(int32(sy)), uintptr(int32(sw)), uintptr(int32(sh)),
-		2 /*UnitPixel*/, 0, 0, 0)
-}
 
 func gdipStart() {
 	type input struct {
@@ -77,7 +51,6 @@ func gdipStart() {
 	in := input{Version: 1}
 	var token uintptr
 	call(pGdiplusStartup, uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&in)), 0)
-	loadDisplayFonts()
 }
 
 // col — цвет 0xRRGGBB.
@@ -259,14 +232,68 @@ func (c canvas) polyFill(pts []pointF, cl col, a uint8) {
 
 var fonts = map[string]uintptr{}
 
-const uiFace = "Segoe UI"
+var uiFace = "Segoe UI" // шрифт всего интерфейса; меняется в настройках
+
+// fontChoices — шрифты на выбор (есть во всех Windows 10/11).
+var fontChoices = []struct{ name, face string }{
+	{"Segoe UI", "Segoe UI"},
+	{"Bahnschrift", "Bahnschrift"},
+	{"Candara", "Candara"},
+	{"Corbel", "Corbel"},
+	{"Franklin", "Franklin Gothic Medium"},
+}
+
+func fontFaceValid(face string) bool {
+	for _, f := range fontChoices {
+		if f.face == face {
+			return true
+		}
+	}
+	return false
+}
+
+// fontFace возвращает корректное имя шрифта (пусто/неизвестно → Segoe UI).
+func fontFace(face string) string {
+	if fontFaceValid(face) {
+		return face
+	}
+	return "Segoe UI"
+}
+
+// fontScale — множитель размера ТОЛЬКО мелкого текста (не геометрии). 1.0 для
+// чрома настроек; при рендере содержимого виджета/превью ставится из cfg.Scale.
+var fontScale = 1.0
+
+// fontBigCutoff — кегль, с которого текст считается «крупным» (температура,
+// отсчёт) и НЕ масштабируется: он и так большой, увеличение ломает раскладку.
+const fontBigCutoff = 16.0
+
+// effFont — фактический кегль с учётом размера шрифта: крупные числа не трогаем,
+// растёт только мелкий вторичный текст (подписи, время, город, условие).
+func effFont(size float64) float64 {
+	if size < fontBigCutoff {
+		return size * fontScale
+	}
+	return size
+}
+
+// fontScaleOf — проценты из настроек (cfg.Scale) в множитель кегля.
+func fontScaleOf(pct int) float64 {
+	if pct < 80 || pct > 180 {
+		return 1.0
+	}
+	return float64(pct) / 100
+}
 
 func font(face string, size float64, weight int) uintptr {
-	k := fmt.Sprintf("%s/%.1f/%d", face, size, weight)
+	// Ключ по ПИКСЕЛЬНОЙ высоте: при смене масштаба (супер-сэмплинг, окно
+	// настроек) нужен шрифт другого размера, иначе возьмётся старый из кэша.
+	px := S(effFont(size))
+	k := fmt.Sprintf("%s/%d/%d", face, px, weight)
 	if f, ok := fonts[k]; ok {
 		return f
 	}
-	f := call(pCreateFont, uintptr(-S(size)), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, wptr(face))
+	f := call(pCreateFont, uintptr(-px), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, wptr(face))
 	fonts[k] = f
 	return f
 }
@@ -283,13 +310,9 @@ func (c canvas) rect(x, y, w, h float64) RECT {
 }
 
 func (c canvas) text(s string, x, y, w, h, size float64, weight int, cl col, flags uintptr) {
-	c.textFace(uiFace, s, x, y, w, h, size, weight, cl, flags)
-}
-
-func (c canvas) textFace(face, s string, x, y, w, h, size float64, weight int, cl col, flags uintptr) {
 	call(pGdipFlush, c.g, 1)
 	r := c.rect(x, y, w, h)
-	call(pSelectObject, c.dc, font(face, size, weight))
+	call(pSelectObject, c.dc, font(uiFace, size, weight))
 	call(pSetTextColor, c.dc, cl.ref())
 	call(pDrawText, c.dc, wptr(s), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|DT_NOPREFIX)
 }
@@ -297,46 +320,30 @@ func (c canvas) textFace(face, s string, x, y, w, h, size float64, weight int, c
 // textFit — строка, которая гарантированно не вылезет из своей ширины: сначала
 // уменьшаем кегль (не ниже 78%), и только потом обрезаем многоточием.
 func (c canvas) textFit(s string, x, y, w, h, size float64, weight int, cl col, flags uintptr) {
-	c.textFitFace(uiFace, s, x, y, w, h, size, weight, cl, flags)
-}
-
-// textDisplay — крупные цифры и часы. В теме «Техно» это Tektur, иначе Segoe UI.
-func (c canvas) textDisplay(s string, x, y, w, h, size float64, weight int, cl col, flags uintptr) {
-	c.textFitFace(displayFace(), s, x, y, w, h, size, weight, cl, flags)
-}
-
-func (c canvas) textFitFace(face, s string, x, y, w, h, size float64, weight int, cl col, flags uintptr) {
 	low := size * 0.78
-	for size-0.5 >= low && c.measureFace(face, s, size, weight) > w {
+	for size-0.5 >= low && c.measure(s, size, weight) > w {
 		size -= 0.5
 	}
 	if probe != nil {
-		tw := math.Min(w, c.measureFace(face, s, size, weight))
+		es := effFont(size) // фактическая высота с учётом размера шрифта
+		tw := math.Min(w, c.measure(s, size, weight))
 		tx := x
 		if flags&DT_CENTER != 0 {
 			tx += (w - tw) / 2
 		}
-		probe("text "+s, tx, y+size*0.24, tw, size)
+		probe("text "+s, tx, y+es*0.24, tw, es)
 	}
-	c.textFace(face, s, x, y, w, h, size, weight, cl, flags|DT_END_ELLIPSIS)
+	c.text(s, x, y, w, h, size, weight, cl, flags|DT_END_ELLIPSIS)
 }
 
 // probe — в тестах собирает занятые прямоугольники, чтобы ловить наложения.
 var probe func(name string, x, y, w, h float64)
 
 func (c canvas) measure(s string, size float64, weight int) float64 {
-	return c.measureFace(uiFace, s, size, weight)
-}
-
-func (c canvas) measureFace(face, s string, size float64, weight int) float64 {
 	r := RECT{0, 0, 10000, 1000}
-	call(pSelectObject, c.dc, font(face, size, weight))
+	call(pSelectObject, c.dc, font(uiFace, size, weight))
 	call(pDrawText, c.dc, wptr(s), ^uintptr(0), uintptr(unsafe.Pointer(&r)), DT_SINGLELINE|DT_NOPREFIX|DT_CALCRECT)
 	return float64(r.Right-r.Left) / scale
-}
-
-func (c canvas) measureDisplay(s string, size float64, weight int) float64 {
-	return c.measureFace(displayFace(), s, size, weight)
 }
 
 func (c canvas) clip(x, y, w, h float64) {

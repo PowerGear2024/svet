@@ -61,7 +61,8 @@ func httpGet(url, headers string) ([]byte, error) {
 	}
 	defer pWinHttpCloseHandle.Call(s)
 	pWinHttpSetTimeouts.Call(s, 10000, 10000, 15000, 25000)
-	dec := uint32(3) // gzip + deflate
+	dec := uint32(1) // только gzip: deflate в WinHTTP ненадёжен (часть серверов,
+	// напр. open-meteo, шлёт raw deflate → «Operation aborted» при чтении)
 	pWinHttpSetOption.Call(s, 118, uintptr(unsafe.Pointer(&dec)), 4)
 
 	c, _, err := pWinHttpConnect.Call(s, uintptr(unsafe.Pointer(hostW)), 443, 0)
@@ -85,7 +86,7 @@ func httpGet(url, headers string) ([]byte, error) {
 		return nil, fmt.Errorf("нет ответа от %s: %v", host, err)
 	}
 	var status, sz uint32 = 0, 4
-	pWinHttpQueryHeaders.Call(r, 19|0x20000000 /*STATUS_CODE|FLAG_NUMBER*/, 0,
+	okStatus, _, _ := pWinHttpQueryHeaders.Call(r, 19|0x20000000 /*STATUS_CODE|FLAG_NUMBER*/, 0,
 		uintptr(unsafe.Pointer(&status)), uintptr(unsafe.Pointer(&sz)), 0)
 	var out []byte
 	buf := make([]byte, 64<<10)
@@ -103,7 +104,14 @@ func httpGet(url, headers string) ([]byte, error) {
 			return nil, fmt.Errorf("слишком большой ответ")
 		}
 	}
-	if status != 200 {
+	// 404/410 — страницы/файла источника нет: это «графика нет» (→ погода), а не
+	// обрыв связи, иначе город без источника (напр. Черновцы) показывал бы «Нет связи».
+	if okStatus != 0 && (status == 404 || status == 410) {
+		return out, noDataErr{fmt.Errorf("HTTP %d", status)}
+	}
+	// Прочие реально прочитанные не-200 — ошибка. Если статус не вычитался
+	// (okStatus==0), не роняем успешно полученное тело мнимой «HTTP 0».
+	if okStatus != 0 && status != 0 && status != 200 {
 		return out, fmt.Errorf("HTTP %d", status)
 	}
 	return out, nil

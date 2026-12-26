@@ -184,7 +184,7 @@ func TestAlertMorph(t *testing.T) {
 	gdipStart()
 	defer func(c wconfig) { cfg = c }(cfg)
 	wa := workArea()
-	for layout := 1; layout <= 5; layout++ {
+	for layout := 1; layout <= 6; layout++ {
 		wr := setLayout(layout, 0, 0)
 		for _, pos := range [][2]int{{int(wa.Left), int(wa.Top)}, {int(wa.Right) - wr.w, int(wa.Bottom) - wr.h}} {
 			wr.x, wr.y = pos[0], pos[1]

@@ -40,6 +40,30 @@ func getSurf(w, h int) *surf {
 	return s
 }
 
+// makeSurf — отдельная поверхность GDI (не трогает общий theSurf). Нужна для
+// печати слоёв в увеличенном разрешении (супер-сэмплинг), чтобы не освободить
+// рабочую поверхность, в которую собирается кадр. Освобождать через free().
+func makeSurf(w, h int) *surf {
+	bmi := BITMAPINFOHEADER{Size: 40, Width: int32(w), Height: -int32(h), Planes: 1, BitCount: 32}
+	var bits *byte
+	dib := call(pCreateDIBSection, 0, uintptr(unsafe.Pointer(&bmi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	dc := call(pCreateCompatibleDC, 0)
+	if dib == 0 || dc == 0 || bits == nil {
+		return &surf{w: w, h: h, pix: make([]byte, w*h*4)}
+	}
+	return &surf{dc: dc, dib: dib, old: call(pSelectObject, dc, dib), w: w, h: h,
+		pix: unsafe.Slice(bits, w*h*4)}
+}
+
+func (s *surf) free() {
+	if s == nil || s.dc == 0 {
+		return
+	}
+	call(pSelectObject, s.dc, s.old)
+	call(pDeleteObject, s.dib)
+	call(pDeleteDC, s.dc)
+}
+
 var (
 	cornerMask   []byte
 	maskW, maskH int
@@ -86,11 +110,17 @@ var (
 	winX, winY int // экранные координаты левого верхнего угла
 	winW, winH int // размер в пикселях
 	cardRadius = 22.0
+
+	// widgetMorphAlpha — множитель прозрачности виджета во время морфинга настроек:
+	// 1 — обычно; при открытии угасает к 0 (график растворяется, пока растут
+	// настройки), при закрытии проявляется обратно. Кроссфейд работает с любым
+	// дизайном виджета, т.к. это реальная текущая картинка виджета.
+	widgetMorphAlpha = 1.0
 )
 
 func renderWindow() {
-	if winHwnd == 0 {
-		return
+	if winHwnd == 0 || widgetHidden {
+		return // виджет скрыт (открыты настройки) — не тратим кадры на него
 	}
 	now, r := time.Now(), widgetRect()
 	t := float64(now.UnixNano()%(1e9*86400)) / 1e9
@@ -109,9 +139,13 @@ func renderWindow() {
 	if op >= 40 && op < 100 {
 		a = byte(op * 255 / 100)
 	}
+	if widgetMorphAlpha < 1 { // во время открытия/закрытия настроек виджет плавно угасает/проявляется
+		a = byte(float64(a) * widgetMorphAlpha)
+	}
 	bl := blendFn{0, 0, a, 1}
 	call(pUpdateLayeredWin, winHwnd, 0, uintptr(unsafe.Pointer(&pt)), uintptr(unsafe.Pointer(&sz)), s.dc,
 		uintptr(unsafe.Pointer(&src)), 0, uintptr(unsafe.Pointer(&bl)), 2)
+	syncShadow(now) // тень следует за виджетом (и прячется в настройках/тревоге)
 }
 
 func utf16(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }

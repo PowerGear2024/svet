@@ -9,6 +9,7 @@ package main
 // а не просто потому, что строки не разобрались.
 
 import (
+	"fmt"
 	"html"
 	"regexp"
 	"strconv"
@@ -258,5 +259,12 @@ func fetchKharkiv(now time.Time) (*Sched, error) {
 	if errR != nil && errT != nil {
 		return nil, errR
 	}
-	return khBuild(posts, now), nil
+	s := khBuild(posts, now)
+	// Источники достигнуты, но ничего не разобралось (сменился формат постов) —
+	// это «графика нет», а не пустой безошибочный ответ: иначе непустой, но пустой
+	// по данным Sched глушил бы запасной источник в withFallback.
+	if s.Today == nil && s.Tomorrow == nil {
+		return nil, noDataErr{fmt.Errorf("Харьков: график не опубликован")}
+	}
+	return s, nil
 }
