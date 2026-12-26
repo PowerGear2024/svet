@@ -56,7 +56,7 @@ func loadConfig() {
 	if c.Queue != "" {
 		cfg.Queue = c.Queue
 	}
-	if c.Layout >= 1 && c.Layout <= 5 {
+	if c.Layout >= 1 && c.Layout <= 6 {
 		cfg.Layout = c.Layout
 	}
 	if c.Scale >= 1 && c.Scale <= 5 {
@@ -99,7 +99,11 @@ func saveConfig() {
 	if data, err := json.MarshalIndent(c, "", "  "); err == nil {
 		// через временный файл: сбой посреди записи не должен стереть настройки
 		tmp := p + ".tmp"
-		if os.WriteFile(tmp, data, 0o644) == nil && os.Rename(tmp, p) != nil {
+		if os.WriteFile(tmp, data, 0o644) != nil {
+			os.Remove(tmp) // частичный .tmp не копим при сбое записи
+			return
+		}
+		if os.Rename(tmp, p) != nil {
 			os.Remove(tmp)
 		}
 	}

@@ -41,7 +41,7 @@ func trustedHost(u string) bool {
 }
 
 const (
-	wgtVer    = "1.4.16"
+	wgtVer    = "1.4.17"
 	updRepo   = "PowerGear2024/svet"
 	updPubKey = "9BCIVb+y62NZdR/WUlupA2GpkRkpbSIW43/QL1sbDqk="
 	updMaxExe = 64 << 20
@@ -145,13 +145,7 @@ func checkUpdate(manual bool) {
 		fail("Файл повреждён")
 		return
 	}
-	if note := noteFor(p.Notes); note != "" { // новая версия сама расскажет, что нового
-		mu.Lock()
-		cfg.SeenNote = note
-		mu.Unlock()
-		saveConfig()
-	}
-	if !swapSelf(body, p.Version) {
+	if !swapSelf(body, p.Version, noteFor(p.Notes)) {
 		fail("Не удалось установить")
 	}
 }
@@ -168,7 +162,10 @@ func runsAs(exe, ver string) bool {
 
 // swapSelf заменяет текущий exe проверенным новым и перезапускает его.
 // При любой неудаче на месте остаётся прежняя рабочая версия.
-func swapSelf(body []byte, ver string) bool {
+// Перед заменой новый exe проходит два пробных запуска: --version (называет
+// версию) и --selftest (поднимает весь путь инициализации окна и рисует кадр) —
+// так ловится «печатает версию, но падает на старте окна», пока старый exe цел.
+func swapSelf(body []byte, ver, note string) bool {
 	exe := selfExe()
 	if exe == "" {
 		return false
@@ -177,7 +174,7 @@ func swapSelf(body []byte, ver string) bool {
 	if os.WriteFile(nw, body, 0o755) != nil {
 		return false
 	}
-	if !runsAs(nw, ver) {
+	if !runsAs(nw, ver) || !selfTestOK(nw) {
 		os.Remove(nw)
 		return false
 	}
@@ -187,16 +184,39 @@ func swapSelf(body []byte, ver string) bool {
 		return false
 	}
 	if os.Rename(nw, exe) != nil {
-		os.Rename(old, exe)
+		if err := os.Rename(old, exe); err != nil {
+			// вернуть прежний exe не удалось — оставляем .old как резерв,
+			// лучше так, чем остаться без рабочего exe
+			return false
+		}
 		os.Remove(nw)
 		return false
 	}
+	// Замена состоялась — только теперь сохраняем «что нового»: новая версия
+	// покажет это при старте, а при неудаче выше заметка не осела бы зря.
+	if note != "" {
+		mu.Lock()
+		cfg.SeenNote = note
+		mu.Unlock()
+		saveConfig()
+	}
 	if _, err := os.StartProcess(exe, []string{exe, "--relaunch"}, &os.ProcAttr{Files: []*os.File{nil, nil, nil}}); err != nil {
 		os.Remove(exe)
-		os.Rename(old, exe)
+		_ = os.Rename(old, exe) // вернуть прежний exe; не вышло — .old останется резервом
 		return false
 	}
 	time.Sleep(200 * time.Millisecond)
 	os.Exit(0)
 	return true
+}
+
+// selfTestOK — запускает новый exe в режиме --selftest: тот поднимает инициализацию
+// (GDI+, конфиг, класс и окно, один кадр) и выходит с кодом 0 при успехе. Так до
+// необратимой замены ловим падение на старте окна, которое --version не выявляет.
+func selfTestOK(exe string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "--selftest")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	return cmd.Run() == nil // Run() != nil при ненулевом коде выхода (паника/сбой)
 }

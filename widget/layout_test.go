@@ -36,7 +36,7 @@ func TestLayoutsDoNotOverlap(t *testing.T) {
 	defer func(s float64) { probe, scale = nil, s; fonts = map[string]uintptr{} }(scale)
 	for _, sc := range []float64{1, 1.25, 1.5, 2} {
 		scale, fonts = sc, map[string]uintptr{}
-		for layout := 1; layout <= 5; layout++ {
+		for layout := 1; layout <= 6; layout++ {
 			w, h := layoutSize(layout)
 			for _, v := range longCases() {
 				var bs []box
@@ -110,7 +110,7 @@ func TestFrameStep(t *testing.T) {
 func BenchmarkFrame(b *testing.B) {
 	gdipStart()
 	setupDPI()
-	for layout := 1; layout <= 5; layout++ {
+	for layout := 1; layout <= 6; layout++ {
 		b.Run(fmt.Sprint("layout", layout), func(b *testing.B) {
 			cfg.Layout = layout
 			w, h := layoutSize(layout)

@@ -16,7 +16,7 @@ func TestAllThemesRender(t *testing.T) {
 		cfg.Theme = theme
 		for scaleN := 1; scaleN <= 5; scaleN++ {
 			cfg.Scale = scaleN
-			for layout := 1; layout <= 5; layout++ {
+			for layout := 1; layout <= 6; layout++ {
 				cfg.Layout = layout
 				w, h := layoutSize(layout)
 				if err := renderPNG(S(w), S(h), "snap/theme_probe.png"); err != nil {

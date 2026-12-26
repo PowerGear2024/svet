@@ -56,7 +56,7 @@ func runSnapshot(dir string) {
 		},
 	}
 	_ = os.MkdirAll(dir, 0o755)
-	names := []string{"", "ring", "glow", "strip", "big", "scale"}
+	names := []string{"", "ring", "glow", "strip", "big", "scale", "badge"}
 	shot := func(file string) {
 		cardRadius = layoutRadius(cfg.Layout)
 		w, h := layoutSize(cfg.Layout)
@@ -66,7 +66,7 @@ func runSnapshot(dir string) {
 	}
 	// 1) все 5 видов (тема 1)
 	cfg.Theme = 1
-	for layout := 1; layout <= 5; layout++ {
+	for layout := 1; layout <= 6; layout++ {
 		cfg.Layout = layout
 		shot(fmt.Sprintf("layout%d_%s.png", layout, names[layout]))
 	}
@@ -84,7 +84,7 @@ func runSnapshot(dir string) {
 	cfg.City, cfg.Queue, cfg.Theme = "uzh", "4.2", 1
 	sched = &Sched{City: "uzh", Today: &Day{Date: dayKey(snapNow),
 		Q: map[string][]Interval{"4.2": {{A: 16 * 60, B: 18 * 60}}}}}
-	for layout := 1; layout <= 5; layout++ {
+	for layout := 1; layout <= 6; layout++ {
 		cfg.Layout = layout
 		shot(fmt.Sprintf("off%d_%s.png", layout, names[layout]))
 	}
@@ -96,7 +96,7 @@ func runSnapshot(dir string) {
 	sched = &Sched{City: "ivano",
 		Today:    &Day{Date: dayKey(snapNow), Q: map[string][]Interval{"4.2": {{A: 16 * 60, B: 18 * 60}}}},
 		Tomorrow: &Day{Date: dayKey(snapNow.AddDate(0, 0, 1)), Q: map[string][]Interval{"4.2": {{A: 16 * 60, B: 18 * 60}}}}}
-	for layout := 1; layout <= 5; layout++ {
+	for layout := 1; layout <= 6; layout++ {
 		cfg.Layout = layout
 		shot(fmt.Sprintf("long%d_%s.png", layout, names[layout]))
 	}

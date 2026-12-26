@@ -310,6 +310,13 @@ func fetchEnergyUA(city string, now time.Time) (*Sched, error) {
 		wg.Add(1)
 		go func(q string) {
 			defer wg.Done()
+			// Разбор недоверенного HTML источника под recover: паника (сменился
+			// формат страницы) не валит весь виджет, а становится ошибкой очереди.
+			defer func() {
+				if r := recover(); r != nil {
+					out <- got{q, energyPage{}, parseErr{fmt.Errorf("energy-ua.info: разбор: %v", r)}}
+				}
+			}()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			url := "https://" + host + "/cherga/" + strings.ReplaceAll(q, ".", "-")
@@ -425,9 +432,16 @@ var directFetch = map[string]func(time.Time) (*Sched, error){
 // нет завтра (и очереди совпадают) — energy-ua.info.
 func withFallback(city string, primary *Sched, perr error, fb *Sched, ferr error) (*Sched, error) {
 	if perr == nil && primary != nil {
-		if fb != nil && ferr == nil && sameQueues(city) && primary.Tomorrow == nil && fb.Tomorrow != nil {
+		// Прямой источник есть, но у него нет сегодня и/или завтра — достраиваем
+		// недостающий день из запасного (при одинаковой нумерации очередей).
+		if fb != nil && ferr == nil && sameQueues(city) && (primary.Today == nil || primary.Tomorrow == nil) {
 			cp := *primary
-			cp.Tomorrow = fb.Tomorrow
+			if cp.Today == nil && fb.Today != nil {
+				cp.Today = fb.Today
+			}
+			if cp.Tomorrow == nil && fb.Tomorrow != nil {
+				cp.Tomorrow = fb.Tomorrow
+			}
 			return &cp, nil
 		}
 		return primary, nil

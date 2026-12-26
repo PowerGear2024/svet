@@ -8,7 +8,10 @@ package main
 // чёрном и на белом: разница даёт прозрачность каждого канала (в том числе для
 // сглаживания ClearType), и свет огонька проходит ровно там, где виден фон.
 
-import "math"
+import (
+	"math"
+	"time"
+)
 
 // contentKey — всё, от чего зависит неподвижная часть кадра.
 type contentKey struct {
@@ -61,9 +64,32 @@ func currentKey(w, h int) contentKey {
 	k := contentKey{minute: now.Unix() / 60, cfg: c, s: currentSched(), notice: n,
 		failed: fetchFailed(), wait: fetchPending(), w: w, h: h}
 	if wx.ok && wx.fetchedCity == cityID(c.City) {
-		k.wxOK, k.wxCond, k.wxTemp, k.wxDay = true, wx.cond, int(wx.tempC+0.5), wx.isDay
+		k.wxOK, k.wxCond, k.wxTemp, k.wxDay = true, wx.cond, int(math.Floor(wx.tempC+0.5)), wx.isDay
 	}
 	return k
+}
+
+var (
+	keyCache   contentKey
+	keyCacheAt time.Time
+	keyCached  bool
+)
+
+// freshKey — ключ содержимого, пересчитываемый не чаще ~раз в 200 мс: сам расчёт
+// берёт несколько мьютексов (cfg, погода, график, уведомление, статус загрузки),
+// а содержимое меняется в минутном масштабе. Между пересчётами отдаём прошлый
+// ключ — на 60 к/с это убирает сотни лишних блокировок в секунду. В снапшоте
+// (snapNow) троттлинг выключен, чтобы кадр был точным.
+func freshKey(w, h int) contentKey {
+	if !snapNow.IsZero() {
+		return currentKey(w, h)
+	}
+	wall := time.Now()
+	if keyCached && keyCache.w == w && keyCache.h == h && wall.Sub(keyCacheAt) < 200*time.Millisecond {
+		return keyCache
+	}
+	keyCache, keyCacheAt, keyCached = currentKey(w, h), wall, true
+	return keyCache
 }
 
 func rasterize(s *surf, fill byte, draw func(canvas)) []byte {
@@ -296,7 +322,7 @@ func composeFrame(s *surf, t float64) {
 	if calmBg {
 		t = 0 // огоньки и «дыхание» маркера замирают — кадр становится неподвижным
 	}
-	if key := currentKey(s.w, s.h); !lay.ok || lay.key != key {
+	if key := freshKey(s.w, s.h); !lay.ok || lay.key != key {
 		lay.rebuild(s, key)
 	}
 	copy(s.pix, lay.base)

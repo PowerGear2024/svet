@@ -507,6 +507,9 @@ func weatherStreaks(rain, wind, w, h, t float64) []streak {
 // lightningFlash — яркость вспышки молнии 0..1 для момента t (двойная вспышка
 // каждые ~4.5 с). При «спокойном фоне» t=0 → вспышек нет.
 func lightningFlash(t float64) float64 {
+	if t <= 0 { // «спокойный фон» замораживает t=0 → без вспышек (иначе залипала засветка)
+		return 0
+	}
 	p := math.Mod(t, 4.5)
 	switch {
 	case p < 0.10:
@@ -562,46 +565,86 @@ func weatherShow(v view) (weatherState, bool) {
 	return w, true
 }
 
+// tempStr — температура «NN°», без вырожденного «-0°» (его даёт округление
+// значений из (-0.5; 0) через %.0f).
+func tempStr(c float64) string {
+	s := fmt.Sprintf("%.0f°", c)
+	if s == "-0°" {
+		return "0°"
+	}
+	return s
+}
+
 // drawWeatherContent — погода в карточке: город, крупная температура,
 // условие и максимум/минимум на день. Подстраивается под размер карточки.
 func drawWeatherContent(c canvas, w, h float64, ws weatherState, note string) {
 	city := cityLabel(cfgCopy().City)
-	temp := fmt.Sprintf("%.0f°", ws.tempC)
+	temp := tempStr(ws.tempC)
 	label := condLabel(ws.cond)
-	hilo := fmt.Sprintf("%.0f° / %.0f°", ws.hiC, ws.loC)
+	hilo := tempStr(ws.hiC) + " / " + tempStr(ws.loC)
 	if note != "" { // нет связи с графиком — внизу вместо hi/lo пометка
 		hilo = note
 	}
 
-	if h < 84 { // узкая строка (layout «строка»)
-		c.text(city, 16, 0, w*0.46, h, 12.5, fSemibold, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
-		c.text(temp, w*0.40, 0, w*0.24, h, 15, fBold, cText, DT_RIGHT|DT_SINGLELINE|DT_VCENTER)
+	if h < 84 { // узкая строка (layout «строка»): боксы разведены, с усечением «…»
+		c.textFit(city, 16, 0, w*0.40-22, h, 12.5, fSemibold, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
+		c.text(temp, w*0.42, 0, w*0.22, h, 15, fBold, cText, DT_RIGHT|DT_SINGLELINE|DT_VCENTER)
 		right := label
 		if note != "" {
 			right = note
 		}
-		c.text(right, w*0.64, 0, w*0.36-16, h, 10.5, fMedium, cMuted, DT_RIGHT|DT_SINGLELINE|DT_VCENTER)
+		c.textFit(right, w*0.66, 0, w*0.34-16, h, 10.5, fMedium, cMuted, DT_RIGHT|DT_SINGLELINE|DT_VCENTER)
 		return
 	}
 	ts := h * 0.30
 	if ts > 46 {
 		ts = 46
 	}
-	c.text(city, 0, h*0.10, w, 16, 12, fSemibold, cMuted, DT_CENTER|DT_SINGLELINE)
+	// город — textFit, чтобы длинное имя/широкий шрифт не вылезли за карточку
+	c.textFit(city, 10, h*0.07, w-20, 16, 12, fSemibold, cMuted, DT_CENTER|DT_SINGLELINE)
 
-	// иконка + температура одной центрированной группой
+	// иконка + температура одной центрированной группой (подняли с 0.44 до 0.37,
+	// чтобы убрать пустую полосу между городом и температурой)
 	iconR := h * 0.12
 	gap := h * 0.07
 	tw := c.measure(temp, ts, fBold)
 	iconW := iconR * 2.9 // с лучами/облаком
 	groupW := iconW + gap + tw
 	x0 := (w - groupW) / 2
-	cyRow := h * 0.44
+	cyRow := h * 0.37
 	drawWeatherIcon(c, x0+iconW*0.5, cyRow, iconR, ws.cond, ws.isDay)
 	c.text(temp, x0+iconW+gap, cyRow-ts*0.85, tw+8, ts*1.7, ts, fBold, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
 
-	c.text(label, 0, h*0.68, w, 18, 13, fMedium, cText, DT_CENTER|DT_SINGLELINE)
-	c.text(hilo, 0, h*0.83, w, 15, 11, fRegular, cMuted, DT_CENTER|DT_SINGLELINE)
+	c.textFit(label, 10, h*0.58, w-20, 18, 13, fMedium, cText, DT_CENTER|DT_SINGLELINE)
+
+	// инфо-строка (ветер + восход/закат): показываем уже загруженные данные, если
+	// по высоте есть место. Это убирает пустоту и повышает информативность.
+	yHilo := h * 0.80
+	if note == "" && h >= 118 {
+		if info := weatherExtra(ws); info != "" {
+			c.textFit(info, 10, h*0.72, w-20, 14, 10, fRegular, cMuted, DT_CENTER|DT_SINGLELINE)
+			yHilo = h * 0.87
+		}
+	}
+	c.textFit(hilo, 10, yHilo, w-20, 15, 11, fRegular, cMuted, DT_CENTER|DT_SINGLELINE)
+}
+
+// weatherExtra — компактная строка из уже загруженных метеоданных: ветер и
+// время восхода/заката. Пусто, если данных нет.
+func weatherExtra(ws weatherState) string {
+	s := ""
+	if ws.windKmh >= 1 {
+		s = fmt.Sprintf("ветер %.0f км/ч", ws.windKmh)
+	}
+	if ws.sunriseMin >= 0 && ws.sunsetMin >= 0 {
+		sun := fmt.Sprintf("\u2191%s \u2193%s", hhmm(ws.sunriseMin), hhmm(ws.sunsetMin))
+		if s != "" {
+			s += "   " + sun
+		} else {
+			s = sun
+		}
+	}
+	return s
 }
 
 // ---------- рисованные иконки погоды ----------

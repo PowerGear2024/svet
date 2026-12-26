@@ -17,10 +17,7 @@ var (
 	pStretchBlt     = gdi32.NewProc("StretchBlt")
 	pSetStretchMode = gdi32.NewProc("SetStretchBltMode")
 	pValidateRect   = user32.NewProc("ValidateRect")
-	pGetSysMetricsS = user32.NewProc("GetSystemMetrics")
 	pGetWindowRectS = user32.NewProc("GetWindowRect")
-	pSetTimerS      = user32.NewProc("SetTimer")
-	pKillTimerS     = user32.NewProc("KillTimer")
 	pSetLayeredAttr = user32.NewProc("SetLayeredWindowAttributes")
 	pRoundRectRgn   = gdi32.NewProc("CreateRoundRectRgn")
 	pSetWindowRgn   = user32.NewProc("SetWindowRgn")
@@ -45,9 +42,7 @@ type rectW struct{ left, top, right, bottom int32 }
 const (
 	srcCopy       = 0x00CC0020
 	settingsClass = "SvetSettingsWnd"
-	wmTimerS      = 0x0113
 	lwaAlpha      = 0x02
-	animID        = 1
 )
 
 // логические размеры окна и сетки (компактно, но читабельно)
@@ -196,8 +191,8 @@ func widgetScreenRect() (x, y, w, h int) {
 }
 
 func openSettings() {
-	if settings.anim && settings.animDir < 0 {
-		return // уже закрывается — не мешаем
+	if settings.anim {
+		return // идёт анимация открытия/закрытия — не перезапускаем морфинг с нуля
 	}
 	if !settings.reg {
 		registerSettingsClass()
@@ -363,6 +358,20 @@ func renderSettingsSurf() {
 	savedCfg := cfg
 	cfg = settings.pending
 	mu.Unlock()
+	// Глобальный cfg подменён на pending ради превью темы — вернуть его ОБЯЗАТЕЛЬНО,
+	// в т.ч. если отрисовка словит панику, иначе cfg навсегда останется pending.
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		restored = true
+		mu.Lock()
+		cfg = savedCfg
+		mu.Unlock()
+		applyTheme()
+	}
+	defer restore()
 	applyTheme()
 
 	settings.ssurf = newLocalSurf(settings.ssurf, settings.pw, settings.ph)
@@ -379,11 +388,7 @@ func renderSettingsSurf() {
 	c.done()
 	call(pGdiFlush)
 
-	mu.Lock()
-	cfg = savedCfg
-	mu.Unlock()
-	applyTheme()
-
+	restore() // штатно вернуть cfg до превью (как было); defer выше — страховка
 	drawPreviewInto(s)
 }
 
@@ -531,7 +536,7 @@ func drawSliderRow(c canvas, y float64) {
 }
 
 func layoutTitle(n int) string {
-	if n >= 1 && n <= 5 {
+	if n >= 1 && n <= 6 {
 		return layoutNames[n]
 	}
 	return "—"
@@ -921,9 +926,9 @@ func setOpacityFromX(x int) {
 }
 
 func settingsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	// Паника в оконной процедуре через границу Go→C-коллбэка фатальна — гасим.
+	defer func() { _ = recover() }()
 	switch msg {
-	case wmTimerS:
-		return 0 // анимацию ведёт главный цикл (vsync), таймер больше не используется
 	case WM_LBUTTONDN:
 		if settings.anim {
 			return 0

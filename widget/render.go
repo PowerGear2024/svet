@@ -470,6 +470,8 @@ func layoutSize(n int) (float64, float64) {
 		return 372, 56 // строка (у трея)
 	case 4:
 		return 292, 224 // большой со списком
+	case 6:
+		return 192, 64 // компактный: статус-точка + крупный отсчёт
 	default:
 		return 306, 144 // кольцо
 	}
@@ -503,6 +505,8 @@ func drawContent(c canvas, layout int, w, h float64, v view) {
 		layoutMini(c, w, h, v)
 	case 5:
 		layoutTiles(c, w, h, v)
+	case 6:
+		layoutBadge(c, w, h, v)
 	default:
 		layoutFull(c, w, h, v)
 	}
@@ -752,7 +756,7 @@ func barsCard(c canvas, w float64, v view, title, status string, size float64, f
 
 // 2 — Свечение: крупный отсчёт, контурная плашка, полоса по часам.
 func layoutCompact(c canvas, w, h float64, v view) {
-	barsCard(c, w, v, strings.ToUpper(cityQueue(v)), strings.ToUpper(statusTitle(v)), 10, false, []int{0, 6, 12, 16, 20, 24})
+	barsCard(c, w, v, strings.ToUpper(cityQueue(v)), strings.ToUpper(statusTitle(v)), 10, false, []int{0, 6, 12, 18, 24})
 }
 
 // 3 — Строка: горизонтальная «таблетка» у трея.
@@ -763,9 +767,9 @@ func layoutMedium(c canvas, w, h float64, v view) {
 	c.textFit(statusTitle(v), 47, cy-17, 104, 17, 12, fSemibold, statusColor(v), DT_LEFT|DT_SINGLELINE)
 	c.textFit(cityQueue(v), 47, cy+1, 104, 14, 9.5, fRegular, cMuted, DT_LEFT|DT_SINGLELINE)
 
-	barsW := 98.0
+	barsW := 84.0
 	bx := 158.0
-	bw := w - 18 - barsW - 10 - bx
+	bw := w - 18 - barsW - 10 - bx // поле отсчёта +14px за счёт баров (bx не трогаем — левее налезает текст города)
 	c.textFit(bigValue(v), bx, cy-20, bw, 24, 16.5, fBold, cText, DT_LEFT|DT_SINGLELINE)
 	sub := nextEventText(v)
 	if v.hasUntil {
@@ -802,7 +806,19 @@ func layoutMini(c canvas, w, h float64, v view) {
 
 // 5 — Шкала: отсчёт + полоса по часам + залитая плашка с молнией.
 func layoutTiles(c canvas, w, h float64, v view) {
-	barsCard(c, w, v, cityQueue(v), statusTitle(v), 11.5, true, []int{0, 6, 12, 16, 21, 24})
+	barsCard(c, w, v, cityQueue(v), statusTitle(v), 11.5, true, []int{0, 6, 12, 18, 24})
+}
+
+// 6 — Компактный: самый маленький вид — статус-точка с молнией и крупный отсчёт
+// до ближайшей смены. Цвет точки = статус, текст подстраивается (textFit).
+func layoutBadge(c canvas, w, h float64, v view) {
+	cy := h / 2
+	r := 15.0
+	dx := 14 + r
+	statusDot(c, dx, cy, r, statusColor(v))
+	c.polyFill(boltPts(dx, cy, r*0.58), 0xFFFFFF, 255)
+	tx := dx + r + 12
+	c.textFit(bigValue(v), tx, 0, w-tx-12, h, 20, fBold, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
 }
 
 func drawNotice(c canvas, w, h float64) {

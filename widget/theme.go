@@ -13,7 +13,7 @@ type palette struct {
 var palettes = []palette{
 	{"Зелёная", 0x34D399, 0xE11D48, 0x0E1521},
 	{"Бирюза", 0x22D3EE, 0xFB7185, 0x0B1620},
-	{"Синяя", 0x60A5FA, 0xF59E0B, 0x0C1426},
+	{"Синяя", 0x60A5FA, 0xF43F5E, 0x0C1426}, // off был 0xF59E0B == янтарный «возможного» → неразличимо
 	{"Фиолет", 0xA78BFA, 0xF472B6, 0x140E21},
 	{"Лайм", 0xA3E635, 0xFB7185, 0x0F1A0E},
 }
@@ -30,7 +30,11 @@ func paletteOf(n int) palette {
 func customPalette(accent uint32) palette {
 	on := col(accent & 0xFFFFFF)
 	h, _, _ := rgb2hsv(on)
-	off := hsv2col(mod360(h+152), 0.74, 0.92)
+	oh := mod360(h + 152)
+	if oh > 20 && oh < 56 { // попало в янтарный диапазон «возможного» (cAmber≈38°) — уводим дальше
+		oh = mod360(oh + 45)
+	}
+	off := hsv2col(oh, 0.74, 0.92)
 	bg := hsv2col(h, 0.42, 0.09)
 	return palette{"свой", on, off, bg}
 }
