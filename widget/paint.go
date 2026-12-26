@@ -125,9 +125,12 @@ func renderWindow() {
 	now, r := time.Now(), widgetRect()
 	t := float64(now.UnixNano()%(1e9*86400)) / 1e9
 	var s *surf
-	if alertShow.active(now) {
+	switch {
+	case settings.anim: // морфинг «виджет ⇄ панель» — в окне виджета, как у тревоги
+		s, r = renderSettingsMorph(now, r, func(s *surf) { composeFrame(s, t) })
+	case alertShow.active(now):
 		s, r = alertShow.render(now, r, func(s *surf) { composeFrame(s, t) })
-	} else {
+	default:
 		s = getSurf(r.w, r.h)
 		composeFrame(s, t)
 	}
@@ -135,12 +138,11 @@ func renderWindow() {
 	sz := SIZE{int32(r.w), int32(r.h)}
 	src := POINT{}
 	a := byte(255)
-	op := cfgCopy().Opacity
-	if op >= 40 && op < 100 {
-		a = byte(op * 255 / 100)
-	}
-	if widgetMorphAlpha < 1 { // во время открытия/закрытия настроек виджет плавно угасает/проявляется
-		a = byte(float64(a) * widgetMorphAlpha)
+	if !settings.anim { // во время морфинга панель непрозрачна, как готовое окно настроек
+		op := cfgCopy().Opacity
+		if op >= 40 && op < 100 {
+			a = byte(op * 255 / 100)
+		}
 	}
 	bl := blendFn{0, 0, a, 1}
 	call(pUpdateLayeredWin, winHwnd, 0, uintptr(unsafe.Pointer(&pt)), uintptr(unsafe.Pointer(&sz)), s.dc,

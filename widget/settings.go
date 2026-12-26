@@ -117,6 +117,11 @@ var settings struct {
 	ex, ey         int // конечная позиция панели
 	ssurf          *surf
 	psurf          *surf
+	// морфинг «виджет ⇄ панель» рисуется в ОКНЕ ВИДЖЕТА (как у тревоги): форма
+	// тянется, надписи стоят, новое содержимое открывается светящейся волной.
+	lay            layers // панель настроек как слой-пьеса (фон тянется, текст на месте)
+	fromBuf        []byte // буфер кадра виджета (пьеса «from»)
+	toSurf         *surf  // пьеса «to»: слой панели + впечённое превью виджета
 }
 
 func newLocalSurf(prev *surf, w, h int) *surf {
@@ -243,22 +248,16 @@ func openSettings() {
 	settings.sx, settings.sy, settings.sw, settings.sh = wx, wy, ww, wh
 	settings.ex, settings.ey = ex, ey
 
-	renderSettingsSurf() // нарисовать содержимое один раз (полный размер)
+	buildSettingsLay()   // панель как слой-пьеса — для морфинга в окне виджета
+	renderSettingsSurf() // интерактивная панель (регистрирует ctls) — показать после морфинга
 
-	// начальное состояние: размер виджета, прозрачно
-	call(pSetLayeredAttr, settings.hwnd, 0, 0, lwaAlpha)
-	call(pSetWindowPos, settings.hwnd, HWND_TOPMOST, uintptr(wx), uintptr(wy), uintptr(ww), uintptr(wh), SWP_SHOWWINDOW|SWP_NOACTIVATE)
-	call(pShowWindow, settings.hwnd, 1)
-	call(pSetForegroundWin, settings.hwnd)
-
-	// Виджет НЕ прячем сразу: он остаётся на месте и плавно угасает (кроссфейд),
-	// пока настройки вырастают из его центра. Прячем его, когда морфинг завершён.
+	// Окно настроек пока НЕ показываем: морфинг «виджет → панель» рисуется прямо в
+	// окне виджета (как у тревоги) — форма тянется, текст на месте, содержимое
+	// открывается светящейся волной. Готовую панель покажем в конце (animTick).
+	widgetHidden = false
 	widgetMorphAlpha = 1.0
-
 	settings.anim, settings.animT, settings.animDir = true, 0, 1
 	settings.animLast = time.Now()
-	settings.curW, settings.curH = ww, wh
-	animBlit() // анимацию ведёт главный цикл в такт монитору (плавно, без рывков WM_TIMER)
 }
 
 func closeSettings() {
@@ -268,12 +267,15 @@ func closeSettings() {
 	if settings.anim && settings.animDir < 0 {
 		return
 	}
+	buildSettingsLay() // панель могла измениться за сеанс — пересобрать пьесу для морфинга
+	// Обратный морфинг «панель → виджет» рисуется в окне виджета: показываем виджет,
+	// прячем окно настроек.
+	widgetHidden = false
+	widgetMorphAlpha = 1.0
+	call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
+	call(pShowWindow, settings.hwnd, SW_HIDE)
 	settings.anim, settings.animT, settings.animDir = true, 1, -1
 	settings.animLast = time.Now()
-	widgetMorphAlpha = 0.0 // виджет появится из прозрачности, проявляясь по мере сворачивания
-	widgetHidden = false
-	call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
-	call(pSetWindowRgn, settings.hwnd, 0, 1) // убрать скругление на время сворачивания
 }
 
 func lerpI(a, b int, t float64) int { return a + int(float64(b-a)*t+0.5) }
@@ -293,8 +295,9 @@ func easeInOut(t float64) float64 {
 // settAnimDur — длительность открытия/закрытия настроек, сек (помедленнее — плавнее).
 const settAnimDur = 0.5
 
-// animTick — один кадр морфинга, по времени (ведётся главным циклом в такт
-// монитору), поэтому движение плавное при любой частоте кадров.
+// animTick — продвигает время морфинга; сам кадр рисует renderWindow в окне
+// виджета (пьесы from/to и morph — см. renderSettingsMorph). По завершении
+// открытия показывает готовое окно настроек, при закрытии — возвращает виджет.
 func animTick() {
 	now := time.Now()
 	dt := now.Sub(settings.animLast).Seconds()
@@ -310,43 +313,95 @@ func animTick() {
 	if settings.animT <= 0 {
 		settings.animT, done = 0, settings.animDir < 0
 	}
-	t := easeInOut(settings.animT)
-	cx := lerpI(settings.sx, settings.ex, t)
-	cy := lerpI(settings.sy, settings.ey, t)
-	cw := lerpI(settings.sw, settings.pw, t)
-	ch := lerpI(settings.sh, settings.ph, t)
-	al := uint32(t * 255)
-	if al > 255 {
-		al = 255
+	if !done {
+		return // кадр морфинга нарисует renderWindow в окне виджета
 	}
-	// Кроссфейд: виджет угасает чуть раньше, чем панель настроек наливается
-	// непрозрачностью, чтобы график не просвечивал сквозь полупрозрачную панель.
-	widgetMorphAlpha = clamp01(1 - 1.4*t)
-	call(pSetLayeredAttr, settings.hwnd, 0, uintptr(al), lwaAlpha)
-	call(pSetWindowPos, settings.hwnd, HWND_TOPMOST, uintptr(cx), uintptr(cy), uintptr(cw), uintptr(ch), SWP_NOACTIVATE)
-	settings.curW, settings.curH = cw, ch
-	animBlit()
-	if done {
-		settings.anim = false
-		if settings.animDir > 0 {
-			// Морфинг открытия завершён: прячем виджет и тень, панель — на место.
-			call(pShowWindow, winHwnd, SW_HIDE)
-			widgetHidden = true
-			widgetMorphAlpha = 1.0
-			syncShadow(time.Now())
-			settings.curW, settings.curH = settings.pw, settings.ph
-			call(pSetLayeredAttr, settings.hwnd, 0, 255, lwaAlpha)
-			call(pSetWindowPos, settings.hwnd, HWND_TOPMOST, uintptr(settings.ex), uintptr(settings.ey), uintptr(settings.pw), uintptr(settings.ph), SWP_NOACTIVATE)
-			applyRoundRgn(settings.pw, settings.ph) // скруглить углы готовой панели
-			settingsBlit()
-		} else {
-			call(pShowWindow, settings.hwnd, SW_HIDE)
-			widgetHidden = false
-			widgetMorphAlpha = 1.0 // виджет снова полностью виден
-			call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
-			renderWindow() // вернуть виджет и парящую тень
+	settings.anim = false
+	if settings.animDir > 0 {
+		// Открытие завершено: показываем готовое окно настроек и прячем виджет.
+		// Панель в окне виджета (последний кадр морфинга) и в окне настроек
+		// совпадают, поэтому подмена незаметна.
+		settings.curW, settings.curH = settings.pw, settings.ph
+		call(pSetLayeredAttr, settings.hwnd, 0, 255, lwaAlpha)
+		call(pSetWindowPos, settings.hwnd, HWND_TOPMOST, uintptr(settings.ex), uintptr(settings.ey), uintptr(settings.pw), uintptr(settings.ph), SWP_SHOWWINDOW|SWP_NOACTIVATE)
+		applyRoundRgn(settings.pw, settings.ph) // скруглить углы готовой панели
+		settingsBlit()
+		call(pSetForegroundWin, settings.hwnd)
+		widgetHidden = true
+		call(pShowWindow, winHwnd, SW_HIDE) // виджет прячем ПОСЛЕ показа панели — без мигания
+		syncShadow(now)
+	} else {
+		// Закрытие завершено: виджет снова виден, тень вернулась.
+		call(pShowWindow, settings.hwnd, SW_HIDE)
+		widgetHidden = false
+		widgetMorphAlpha = 1.0
+		call(pShowWindow, winHwnd, SW_SHOWNOACTIVATE)
+		renderWindow()
+	}
+}
+
+// buildSettingsLay строит панель настроек как слой-пьесу (разложенные фон/маска/
+// содержимое): при морфинге фон тянется, а надписи стоят на месте и не искажаются.
+func buildSettingsLay() {
+	savedScale, savedRadius := scale, cardRadius
+	scale *= sScale
+	cardRadius = 16
+	mu.Lock()
+	savedCfg := cfg
+	cfg = settings.pending // превью темы — как в renderSettingsSurf
+	mu.Unlock()
+	applyTheme()
+	bg := func(c canvas) { drawSettingsPanelBg(c, stW, stH) }
+	ui := func(c canvas) {
+		drawSettingsUI(c)
+		if settings.openField >= 0 {
+			drawDropOverlay(c)
 		}
 	}
+	settings.lay.build(getSurf(settings.pw, settings.ph),
+		contentKey{w: settings.pw, h: settings.ph}, stW, stH, bg, ui)
+	mu.Lock()
+	cfg = savedCfg
+	mu.Unlock()
+	applyTheme()
+	scale, cardRadius = savedScale, savedRadius
+	settings.ctls = settings.ctls[:0] // настоящие ctls зарегистрирует renderSettingsSurf
+
+	// Готовим пьесу «to» = base + статичное превью виджета поверх бокса. Превью
+	// рисуется через StretchBlt (нужен DC) и в byte-буферы build не попадает —
+	// иначе при морфинге на его месте зияла бы чернота. В piece.at итог =
+	// black + card·trans + (to.pix − base); превью кладём ТОЛЬКО в to.pix (не в
+	// base), и в непрозрачном боксе итог = to.pix = превью.
+	settings.toSurf = newLocalSurf(settings.toSurf, settings.pw, settings.ph)
+	copy(settings.toSurf.pix, settings.lay.base)
+	drawPreviewInto(settings.toSurf)
+	call(pGdiFlush)
+}
+
+// renderSettingsMorph — один кадр превращения «виджет ⇄ панель» в окне виджета,
+// тем же механизмом morph(), что и у тревоги. wr — место виджета, under собирает
+// его кадр. Волна раскрытия исходит из центра виджета, откуда растёт панель.
+func renderSettingsMorph(now time.Time, wr rectI, under func(*surf)) (*surf, rectI) {
+	settings.fromBuf = resizeBuf(settings.fromBuf, wr.w*wr.h*4)
+	from := &surf{w: wr.w, h: wr.h, pix: settings.fromBuf}
+	under(from)
+	fRad := layoutRadius(cfgCopy().Layout)
+
+	pr := rectI{settings.ex, settings.ey, settings.pw, settings.ph}
+	to := settings.toSurf // base + впечённое превью (построено в buildSettingsLay)
+	if to == nil {
+		to = &surf{w: pr.w, h: pr.h, pix: settings.lay.base}
+	}
+
+	u := rectI{x: min(wr.x, pr.x), y: min(wr.y, pr.y)}
+	u.w = max(wr.x+wr.w, pr.x+pr.w) - u.x
+	u.h = max(wr.y+wr.h, pr.y+pr.h) - u.y
+	s := getSurf(u.w, u.h)
+	ox := float64(wr.x) + float64(wr.w)/2
+	oy := float64(wr.y) + float64(wr.h)/2
+	morph(s, u, piece{from, &lay, wr, px(fRad)}, piece{to, &settings.lay, pr, px(16)},
+		clamp01(settings.animT), ox, oy)
+	return s, u
 }
 
 // ---------- рисование ----------

@@ -75,6 +75,18 @@ func main() {
 		runWeatherSnap(dir)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--msnap" {
+		dir := "msnap"
+		if len(os.Args) > 2 {
+			dir = os.Args[2]
+		}
+		setupDPI()
+		gdipStart()
+		loadConfig()
+		uiFace = fontFace(cfg.Font)
+		runMorphSnap(dir)
+		return
+	}
 	if len(os.Args) > 2 && os.Args[1] == "--import-alert-keys" {
 		msg := "Ключи тревог сохранены и зашифрованы для этой учётной записи Windows."
 		if err := importAlertKeys(os.Args[2]); err != nil {

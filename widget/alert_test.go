@@ -291,6 +291,55 @@ func TestOutageNoticeWaitsForAlert(t *testing.T) {
 	}
 }
 
+// Тревоги не зависят от графика: для города без расписания (на экране — погода)
+// воздушная тревога обязана сработать и отрисоваться поверх погоды.
+func TestAlertWorksWithoutSchedule(t *testing.T) {
+	resetAlerts(t)
+	gdipStart()
+	defer func(c wconfig) { cfg = c }(cfg)
+	now := time.Date(2026, 12, 22, 14, 0, 0, 0, time.Local)
+	snapNow = now
+	t.Cleanup(func() { snapNow = time.Time{} })
+
+	// Город без источника графика → экран погоды (ни тревога, ни отбой здесь ни при чём).
+	withState(t, "uzh", "4.2", nil)
+	mu.Lock()
+	of, on, ff := fetchOK, fetchNoData, fetchFails
+	fetchOK, fetchNoData, fetchFails = false, true, 0
+	mu.Unlock()
+	t.Cleanup(func() { mu.Lock(); fetchOK, fetchNoData, fetchFails = of, on, ff; mu.Unlock() })
+	savedWx := weatherNow()
+	t.Cleanup(func() { wMu.Lock(); curWeather = savedWx; wMu.Unlock() }) // не протекать в другие тесты
+	wMu.Lock()
+	curWeather = weatherState{ok: true, fetchedCity: "uzh", at: now, tempC: 5,
+		cond: condClear, isDay: true, sunriseMin: 8 * 60, sunsetMin: 16 * 60}
+	wMu.Unlock()
+
+	if v := buildView(now); v.hasData {
+		t.Fatalf("ожидался экран без графика: %+v", v)
+	}
+	if _, ok := weatherShow(buildView(now)); !ok {
+		t.Fatal("для города без графика должна показываться погода")
+	}
+
+	// Прилетает воздушная тревога по области города.
+	alertCity = "uzh"
+	alertAreas, alertSeen = []alertArea{{"Ужгородський район", levelRed, now.Add(-time.Minute)}}, true
+	stepAlert("uzh", now, true)
+	alertNext = now.Add(time.Hour) // не опрашивать сеть в тесте
+	tickAlerts(now)
+	if alertShow.ev.level != levelRed || !alertShow.active(now) {
+		t.Fatal("тревога не сработала при отсутствии графика (экран погоды)")
+	}
+
+	// Морф тревоги рисуется поверх экрана погоды.
+	wr := setLayout(1, 100, 100)
+	s, r := alertShow.render(now.Add(alertMorph/2), wr, func(s *surf) { composeFrame(s, 1) })
+	if s == nil || r.w == 0 || r.h == 0 {
+		t.Fatal("тревога не отрисовалась поверх погоды")
+	}
+}
+
 func BenchmarkAlert(b *testing.B) {
 	gdipStart()
 	setupDPI()

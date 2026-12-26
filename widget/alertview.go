@@ -281,7 +281,9 @@ func (a *alertScreen) render(now time.Time, wr rectI, under func(*surf)) (*surf,
 	u := rectI{x: min(fr.x, br.x), y: min(fr.y, br.y)}
 	u.w, u.h = max(fr.x+fr.w, br.x+br.w)-u.x, max(fr.y+fr.h, br.y+br.h)-u.y
 	s := getSurf(u.w, u.h)
-	morph(s, u, piece{from, fl, fr, px(rad)}, piece{to, &a.lay, br, px(alrR)}, max(0, p))
+	ix, iy, _ := alertIcon()
+	morph(s, u, piece{from, fl, fr, px(rad)}, piece{to, &a.lay, br, px(alrR)}, max(0, p),
+		float64(br.x)+px(ix), float64(br.y)+px(iy))
 	return s, u
 }
 
@@ -369,15 +371,15 @@ func (p *piece) at(x, y int, cx, cy, cw, ch float64, out *[3]float64) {
 }
 
 // morph — момент превращения a в b: форма плавно меняет размер, а новое
-// содержимое открывается светящимся кругом от значка.
-func morph(s *surf, u rectI, a, b piece, p float64) {
+// содержимое открывается светящимся кругом из точки (ox, oy) в экранных
+// координатах (у тревоги — значок, у настроек — центр виджета).
+func morph(s *surf, u rectI, a, b piece, p float64, ox, oy float64) {
 	e := smooth(p)
 	mix := func(x, y float64) float64 { return x + (y-x)*e }
 	cx, cy := mix(float64(a.r.x), float64(b.r.x)), mix(float64(a.r.y), float64(b.r.y))
 	cw, ch := mix(float64(a.r.w), float64(b.r.w)), mix(float64(a.r.h), float64(b.r.h))
 	rad := min(mix(a.corn, b.corn), cw/2, ch/2)
-	ix, iy, _ := alertIcon()
-	wx, wy := float64(b.r.x)+px(ix), float64(b.r.y)+px(iy)
+	wx, wy := ox, oy
 	far := math.Hypot(max(wx-cx, cx+cw-wx), max(wy-cy, cy+ch-wy))
 	soft := 16 * px(1) // ширина светящейся кромки
 	wave := e*(far+2*soft) - soft
