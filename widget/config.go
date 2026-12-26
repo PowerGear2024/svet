@@ -51,9 +51,11 @@ func loadConfig() {
 		return
 	}
 	if c.City != "" {
-		cfg.City = c.City
+		cfg.City = cityID(c.City) // удалённый/неизвестный город (Львов/Ровно/Черновцы) → дефолт (uzh)
 	}
-	if c.Queue != "" {
+	// Очередь переносим, только если город остался прежним; при миграции на дефолт
+	// очередь старого города бессмысленна — оставляем дефолтную.
+	if c.Queue != "" && cfg.City == c.City {
 		cfg.Queue = c.Queue
 	}
 	if c.Layout >= 1 && c.Layout <= 6 {

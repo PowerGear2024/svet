@@ -70,7 +70,7 @@ func withState(t *testing.T, city, queue string, s *Sched) {
 
 func TestOtherCityScheduleIsNotShown(t *testing.T) {
 	now := time.Now()
-	withState(t, "lviv", "4.2", &Sched{City: "uzh", Today: &Day{Date: dayKey(now), Q: map[string][]Interval{"4.2": {{0, 1440}}}}})
+	withState(t, "kharkiv", "4.2", &Sched{City: "uzh", Today: &Day{Date: dayKey(now), Q: map[string][]Interval{"4.2": {{0, 1440}}}}})
 	if v := buildView(now); v.hasData || v.off {
 		t.Fatalf("показан график другого города: %+v", v)
 	}

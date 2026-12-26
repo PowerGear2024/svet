@@ -18,7 +18,7 @@ func TestParseOEKyivMidnight(t *testing.T) {
 	body := []byte(fmt.Sprintf(
 		`{"fact":{"data":{"%d":{"GPV1.1":{"16":"no","17":"no","18":"yes"}}}}}`, ts))
 
-	s, err := parseOE(body, "lviv", now)
+	s, err := parseOE(body, "poltava", now)
 	if err != nil {
 		t.Fatalf("parseOE вернул ошибку: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestParseOELenientTypes(t *testing.T) {
 	body := []byte(fmt.Sprintf(
 		`{"fact":{"data":{"%d":{"GPV1.1":[],"GPV1.2":{"1":"no","2":5,"3":"yes"}}}}}`, ts))
 
-	s, err := parseOE(body, "lviv", now)
+	s, err := parseOE(body, "poltava", now)
 	if err != nil {
 		t.Fatalf("parseOE упал на кривых типах, а должен был пропустить их: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestParseOELenientTypes(t *testing.T) {
 // Пустой fact.data == [] (как у Днепра при отсутствии данных) — graceful noDataErr.
 func TestParseOEEmptyArray(t *testing.T) {
 	now := time.Now()
-	_, err := parseOE([]byte(`{"fact":{"data":[]}}`), "lviv", now)
+	_, err := parseOE([]byte(`{"fact":{"data":[]}}`), "poltava", now)
 	if !isNoData(err) {
 		t.Fatalf("ожидался noDataErr на пустом [], получено: %v", err)
 	}
@@ -104,6 +104,22 @@ func TestKropScheduleStillParses(t *testing.T) {
 	}
 	if _, ok := q["1.1"]; !ok {
 		t.Fatalf("очередь 1.1 отсутствует: %v", q)
+	}
+}
+
+// Львов/Ровно/Черновцы убраны из каталога (нет источника графика): они не должны
+// быть выбираемы, а их старые id в конфиге — уводиться на дефолт (uzh).
+func TestRemovedCitiesNotSelectable(t *testing.T) {
+	for _, info := range cityCatalog {
+		switch info.ID {
+		case "lviv", "rivne", "chernivtsi":
+			t.Fatalf("убранный город %q всё ещё в каталоге", info.ID)
+		}
+	}
+	for _, id := range []string{"lviv", "rivne", "chernivtsi"} {
+		if got := cityID(id); got != "uzh" {
+			t.Errorf("cityID(%q) = %q, ожидалось uzh (миграция удалённого города)", id, got)
+		}
 	}
 }
 

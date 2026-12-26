@@ -28,13 +28,14 @@ type cityInfo struct {
 	Host   string // хост energy-ua.info, без схемы
 }
 
-// cityCatalog — 17 областей energy-ua.info. Первые совпадают с тем, что уже было
-// в программе (у них есть и прямой источник).
+// cityCatalog — области, по которым есть рабочий источник графика. Львов, Ровно
+// и Черновцы убраны: у них нет пригодного машиночитаемого источника (официальные
+// графики — картинками, агрегаторы устарели, alerts.energy под авторизацией),
+// поэтому они только показывали погоду. cityID() уводит их старые id на «uzh».
 var cityCatalog = []cityInfo{
 	{"uzh", "Ужгород", "Закарпатская область", "zakarpat.energy-ua.info"},
 	{"kyiv", "Киев", "Киев и область", "kyiv.energy-ua.info"},
 	{"kharkiv", "Харьков", "Харьковская область", "kharkiv.energy-ua.info"},
-	{"lviv", "Львов", "Львовская область", "lviv.energy-ua.info"},
 	{"dnipro", "Днепр", "Днепропетровская область", "dnipro.energy-ua.info"},
 	{"poltava", "Полтава", "Полтавская область", "energy-ua.info"},
 	{"zaporizhzhia", "Запорожье", "Запорожская область", "zap.energy-ua.info"},
@@ -42,9 +43,7 @@ var cityCatalog = []cityInfo{
 	{"ternopil", "Тернополь", "Тернопольская область", "ternopil.energy-ua.info"},
 	{"chernihiv", "Чернигов", "Черниговская область", "chernigiv.energy-ua.info"},
 	{"khmelnytskyi", "Хмельницкий", "Хмельницкая область", "khmel.energy-ua.info"},
-	{"chernivtsi", "Черновцы", "Черновицкая область", "chernivtsi.energy-ua.info"},
 	{"sumy", "Сумы", "Сумская область", "sumy.energy-ua.info"},
-	{"rivne", "Ровно", "Ровненская область", "rivne.energy-ua.info"},
 	{"zhytomyr", "Житомир", "Житомирская область", "zhytomyr.energy-ua.info"},
 	{"krop", "Кропивницкий", "Кировоградская область", "krop.energy-ua.info"},
 	{"cherkasy", "Черкассы", "Черкасская область", "cherkasy.energy-ua.info"},
