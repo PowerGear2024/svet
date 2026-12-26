@@ -42,6 +42,34 @@ func renderPNG(w, h int, path string) error {
 	return png.Encode(f, img)
 }
 
+// runWeatherSnap — детерминированный снимок погодной карточки (город без графика)
+// на разных размерах шрифта: проверить, что увеличенный текст не обрезается.
+func runWeatherSnap(dir string) {
+	now := time.Date(2026, 12, 20, 13, 31, 0, 0, time.Local)
+	snapNow = now
+	cfg.City, cfg.Queue, cfg.Theme, cfg.Opacity, cfg.Layout = "uzh", "4.2", 1, 100, 1
+	// город без источника графика → показываем погоду (как в живом виджете)
+	mu.Lock()
+	fetchOK, fetchNoData, fetchFails = false, true, 0
+	sched = nil
+	mu.Unlock()
+	curWeather = weatherState{
+		ok: true, fetchedCity: "uzh", at: now,
+		tempC: 8, code: 0, isDay: true, hiC: 8, loC: 2, cond: condClear,
+		sunriseMin: 8*60 + 22, sunsetMin: 16*60 + 40,
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	for _, sc := range []int{100, 135} {
+		cfg.Scale = sc
+		cardRadius = layoutRadius(cfg.Layout)
+		w, h := layoutSize(cfg.Layout)
+		if err := renderPNG(S(w), S(h), filepath.Join(dir, fmt.Sprintf("weather_%d.png", sc))); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}
+	cfg.Scale = 100
+}
+
 func runSnapshot(dir string) {
 	now := time.Date(2026, 12, 20, 13, 31, 0, 0, time.Local)
 	snapNow = now

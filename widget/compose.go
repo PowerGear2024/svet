@@ -115,7 +115,9 @@ func (l *layers) rebuild(s *surf, key contentKey) {
 	} else {
 		weatherAnim.active = false
 	}
+	fontScale = fontScaleOf(key.cfg.Scale) // крупнее только текст, окно не меняется
 	l.build(s, key, w, h, func(c canvas) { drawCard(c, w, h) }, func(c canvas) { drawContent(c, n, w, h, v) })
+	fontScale = 1.0
 	l.mark, l.glow = curMark, statusColor(v)
 }
 

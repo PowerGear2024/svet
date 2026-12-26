@@ -21,7 +21,6 @@ const (
 )
 
 var layoutNames = []string{"", "Кольцо", "Свечение", "Строка", "Большой", "Шкала", "Компактный"}
-var sizeNames = []string{"", "Мелкий", "Меньше", "Обычный", "Крупный", "Огромный"}
 var opacityLevels = []int{100, 90, 80, 70, 60, 50}
 var notifyLevels = []int{0, 5, 10, 15, 30, 60}
 
@@ -62,12 +61,6 @@ func showMenu(hwnd uintptr) {
 		menuItem(lay, checkFlag(n == cur.Layout), uintptr(idLayoutBase+n), layoutNames[n])
 	}
 	menuItem(m, MF_POPUP, lay, "Вид виджета")
-
-	sz := subMenu()
-	for n := 1; n <= 5; n++ {
-		menuItem(sz, checkFlag(n == cur.Scale), uintptr(idScaleBase+n), sizeNames[n])
-	}
-	menuItem(m, MF_POPUP, sz, "Размер")
 
 	th := subMenu()
 	for i, p := range palettes {
@@ -164,13 +157,6 @@ func onCommand(id int) {
 		cfg.Layout = id - idLayoutBase
 		mu.Unlock()
 		saveConfig()
-		resizeWindow()
-	case id > idScaleBase && id <= idScaleBase+5:
-		mu.Lock()
-		cfg.Scale = id - idScaleBase
-		mu.Unlock()
-		saveConfig()
-		applyUIScale()
 		resizeWindow()
 	case id > idThemeBase && id <= idThemeBase+len(palettes):
 		mu.Lock()

@@ -83,7 +83,6 @@ const (
 	fCity = iota
 	fQueue
 	fView
-	fSize
 	fFont
 	fNotify
 )
@@ -102,7 +101,11 @@ var settings struct {
 	sldX1      int
 	sldY0      int
 	sldY1      int
-	dragSld    bool
+	fsldX0     int
+	fsldX1     int
+	fsldY0     int
+	fsldY1     int
+	dragSld    int // 0 — нет, 1 — прозрачность, 2 — размер шрифта
 	pw, ph     int // полный физический размер панели
 	curW, curH int // текущий размер блита (для анимации)
 	// анимация-морфинг
@@ -536,6 +539,30 @@ func drawSliderRow(c canvas, y float64) {
 	settings.sldY0, settings.sldY1 = S(y-4), S(y+rowH+4)
 }
 
+const (
+	fontMin = 90
+	fontMax = 135
+)
+
+func drawFontSliderRow(c canvas, y float64) {
+	rowLabel(c, y, "Размер шрифта")
+	tx0 := stW - stPad - 190
+	tx1 := stW - stPad - 44
+	cy := y + rowH/2
+	c.line(tx0, cy, tx1, cy, 4, lighten(cTrack, 0.22), 255)
+	sc := settings.pending.Scale
+	if sc < fontMin || sc > fontMax {
+		sc = 100
+	}
+	frac := float64(sc-fontMin) / float64(fontMax-fontMin)
+	kx := tx0 + frac*(tx1-tx0)
+	c.line(tx0, cy, kx, cy, 4, pendAccent(), 255)
+	c.circleA(kx, cy, 7.5, 0xFFFFFF, 255)
+	c.text(itoa(sc)+"%", tx1+8, y, 44, rowH, 11, fSemibold, cText, dtL)
+	settings.fsldX0, settings.fsldX1 = S(tx0), S(tx1)
+	settings.fsldY0, settings.fsldY1 = S(y-4), S(y+rowH+4)
+}
+
 func layoutTitle(n int) string {
 	if n >= 1 && n <= 6 {
 		return layoutNames[n]
@@ -579,7 +606,7 @@ func drawSettingsUI(c canvas) {
 	y += rowGap
 	drawDrop(c, y, "Вид виджета", layoutTitle(p.Layout), fView)
 	y += rowGap
-	drawDrop(c, y, "Размер", sizeNames[p.Scale], fSize)
+	drawFontSliderRow(c, y)
 	y += rowGap
 	drawDrop(c, y, "Шрифт", fontTitle(p.Font), fFont)
 	y += rowGap
@@ -681,8 +708,6 @@ func fieldItems(f int) []string {
 		return out
 	case fView:
 		return layoutNames[1:]
-	case fSize:
-		return sizeNames[1:]
 	case fFont:
 		out := make([]string, len(fontChoices))
 		for i, fc := range fontChoices {
@@ -716,8 +741,6 @@ func fieldSel(f int) int {
 		}
 	case fView:
 		return p.Layout - 1
-	case fSize:
-		return p.Scale - 1
 	case fFont:
 		for i, fc := range fontChoices {
 			if fc.face == fontFace(p.Font) {
@@ -757,10 +780,6 @@ func fieldPick(f, idx int) {
 		}
 	case fView:
 		settings.pending.Layout = idx + 1
-	case fSize:
-		if idx >= 0 && idx < 5 {
-			settings.pending.Scale = idx + 1
-		}
 	case fFont:
 		if idx >= 0 && idx < len(fontChoices) {
 			settings.pending.Font = fontChoices[idx].face
@@ -862,9 +881,11 @@ func drawPreviewInto(dst *surf) {
 	ps := settings.psurf
 	fillRGB(ps, 0x0A, 0x0E, 0x16)
 	c := newCanvas(ps.dc)
+	fontScale = fontScaleOf(p.Scale) // превью показывает выбранный размер текста
 	drawCard(c, lw, lh)
 	v := buildView(clock())
 	drawContent(c, n, lw, lh, v)
+	fontScale = 1.0
 	c.done()
 	call(pGdiFlush)
 	// показать непрозрачность: приглушить карточку к фону бокса превью
@@ -936,6 +957,36 @@ func setOpacityFromX(x int) {
 	}
 }
 
+func inFontSlider(x, y int) bool {
+	return x >= settings.fsldX0-S(8) && x <= settings.fsldX1+S(8) && y >= settings.fsldY0 && y <= settings.fsldY1
+}
+
+func setFontFromX(x int) {
+	w := settings.fsldX1 - settings.fsldX0
+	if w <= 0 {
+		return
+	}
+	frac := float64(x-settings.fsldX0) / float64(w)
+	if frac < 0 {
+		frac = 0
+	}
+	if frac > 1 {
+		frac = 1
+	}
+	sc := fontMin + int(frac*float64(fontMax-fontMin)+0.5)
+	sc = (sc + 2) / 5 * 5 // шаг 5%
+	if sc < fontMin {
+		sc = fontMin
+	}
+	if sc > fontMax {
+		sc = fontMax
+	}
+	if sc != settings.pending.Scale {
+		settings.pending.Scale = sc
+		settingsRender()
+	}
+}
+
 func settingsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	// Паника в оконной процедуре через границу Go→C-коллбэка фатальна — гасим.
 	defer func() { _ = recover() }()
@@ -946,15 +997,22 @@ func settingsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		x, y := lpXY(lParam)
 		if settings.openField < 0 && inSlider(x, y) {
-			settings.dragSld = true
+			settings.dragSld = 1
 			call(pSetCapture, hwnd)
 			setOpacityFromX(x)
+		} else if settings.openField < 0 && inFontSlider(x, y) {
+			settings.dragSld = 2
+			call(pSetCapture, hwnd)
+			setFontFromX(x)
 		}
 		return 0
 	case WM_MOUSEMOVE:
-		if settings.dragSld {
+		if settings.dragSld == 1 {
 			x, _ := lpXY(lParam)
 			setOpacityFromX(x)
+		} else if settings.dragSld == 2 {
+			x, _ := lpXY(lParam)
+			setFontFromX(x)
 		}
 		return 0
 	case WM_LBUTTONUP:
@@ -962,8 +1020,8 @@ func settingsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			return 0
 		}
 		x, y := lpXY(lParam)
-		if settings.dragSld {
-			settings.dragSld = false
+		if settings.dragSld != 0 {
+			settings.dragSld = 0
 			call(pReleaseCapture)
 			return 0
 		}
@@ -1075,7 +1133,6 @@ func settingsApply() {
 	}
 	refreshBoltCursor()
 	applyBoltCursor()
-	applyUIScale() // размер мог измениться — пересчитать scale до resize
 	lay.ok = false
 	resizeWindow()
 	if changedCity {

@@ -66,6 +66,15 @@ func main() {
 		runSnapshot(dir)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--wsnap" {
+		dir := "wsnap"
+		if len(os.Args) > 2 {
+			dir = os.Args[2]
+		}
+		gdipStart()
+		runWeatherSnap(dir)
+		return
+	}
 	if len(os.Args) > 2 && os.Args[1] == "--import-alert-keys" {
 		msg := "Ключи тревог сохранены и зашифрованы для этой учётной записи Windows."
 		if err := importAlertKeys(os.Args[2]); err != nil {
@@ -81,7 +90,6 @@ func main() {
 
 	gdipStart()
 	loadConfig()
-	applyUIScale() // размер виджета из настроек — до первого расчёта габаритов
 	uiFace = fontFace(cfg.Font)
 	newsAfter = time.Now().Add(4 * time.Second)
 	if newsPending {
@@ -194,7 +202,6 @@ func selfTest() (code int) {
 	setupDPI()
 	gdipStart()
 	loadConfig()
-	applyUIScale()
 	uiFace = fontFace(cfg.Font)
 	for n := 1; n <= 6; n++ {
 		cfg.Layout = n

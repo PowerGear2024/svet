@@ -597,65 +597,67 @@ func drawWeatherContent(c canvas, w, h float64, ws weatherState, note string) {
 		return
 	}
 	ts := h * 0.30
-	if ts > 46 {
-		ts = 46
+	if ts > 44 {
+		ts = 44
 	}
-	// город — textFit, чтобы длинное имя/широкий шрифт не вылезли за карточку
-	c.textFit(city, 10, h*0.07, w-20, 18, 13.5, fSemibold, cMuted, DT_CENTER|DT_SINGLELINE)
+	// Город — в верхнем левом углу: не занимает центральный ряд, освобождает
+	// место под крупную температуру и не зажимается при увеличенном шрифте.
+	c.textFit(city, 16, h*0.05, w*0.62, 18, 13.5, fSemibold, cMuted, DT_LEFT|DT_SINGLELINE)
 
-	// иконка + температура одной центрированной группой (подняли с 0.44 до 0.37,
-	// чтобы убрать пустую полосу между городом и температурой)
-	iconR := h * 0.12
-	gap := h * 0.07
+	// иконка + температура — одной центрированной группой
+	iconR := h * 0.125
+	gap := h * 0.06
 	tw := c.measure(temp, ts, fBold)
 	iconW := iconR * 2.9 // с лучами/облаком
 	groupW := iconW + gap + tw
 	x0 := (w - groupW) / 2
-	cyRow := h * 0.37
+	cyRow := h * 0.40
 	drawWeatherIcon(c, x0+iconW*0.5, cyRow, iconR, ws.cond, ws.isDay)
 	c.text(temp, x0+iconW+gap, cyRow-ts*0.85, tw+8, ts*1.7, ts, fBold, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
 
-	c.textFit(label, 10, h*0.56, w-20, 20, 15, fMedium, cText, DT_CENTER|DT_SINGLELINE)
+	c.textFit(label, 10, h*0.64, w-20, 20, 15, fMedium, cText, DT_CENTER|DT_SINGLELINE)
 
-	// инфо-строка (ветер + восход/закат): показываем уже загруженные данные, если
-	// по высоте есть место. Это убирает пустоту и повышает информативность.
-	yHilo := h * 0.80
+	// Нижняя строка одна: восход/заход + мин/макс рядом. Запас снизу, чтобы
+	// увеличенный шрифт (до 135%) не обрезался краем карточки.
 	if note == "" && h >= 118 && ws.sunriseMin >= 0 && ws.sunsetMin >= 0 {
-		drawWeatherExtra(c, w/2, h*0.745, w-20, ws, cMuted)
-		yHilo = h * 0.87
+		drawWeatherExtra(c, w/2, h*0.84, w-20, ws, hilo, cMuted)
+	} else {
+		c.textFit(hilo, 10, h*0.84, w-20, 18, 13.5, fRegular, cMuted, DT_CENTER|DT_SINGLELINE)
 	}
-	c.textFit(hilo, 10, yHilo, w-20, 18, 13.5, fRegular, cMuted, DT_CENTER|DT_SINGLELINE)
 }
 
 // drawWeatherExtra — строка «⛅восход · ⛅заход» с рисованными иконками восхода и
 // заката вместо стрелок. Центрируется по cx, вписывается в maxW (кегль
 // уменьшается, если не влезает).
-func drawWeatherExtra(c canvas, cx, cy, maxW float64, ws weatherState, cl col) {
+func drawWeatherExtra(c canvas, cx, cy, maxW float64, ws weatherState, hilo string, cl col) {
 	rise, set := hhmm(ws.sunriseMin), hhmm(ws.sunsetMin)
 
 	size := 13.5
 	for {
-		ic := size * 0.95   // ширина иконки восхода/заката
-		gTxt := size * 0.28 // зазор иконка→время
-		gSeg := size * 1.1  // зазор между восходом и закатом
-		total := ic + gTxt + c.measure(rise, size, fRegular) + gSeg + ic + gTxt + c.measure(set, size, fRegular)
+		ic := size * 0.95    // ширина иконки восхода/заката
+		gTxt := size * 0.28  // зазор иконка→время
+		gSeg := size * 0.72  // зазор между восходом и закатом
+		gHilo := size * 0.95 // зазор до мин/макс
+		total := ic + gTxt + c.measure(rise, size, fRegular) + gSeg + ic + gTxt + c.measure(set, size, fRegular) + gHilo + c.measure(hilo, size, fMedium)
 		if total > maxW && size > 9 {
 			size -= 0.5
 			continue
 		}
 		x := cx - total/2
-		drawText := func(s string) {
-			tw := c.measure(s, size, fRegular)
-			c.text(s, x, cy-size, tw+2, size*2, size, fRegular, cl, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
+		drawText := func(s string, w int) {
+			tw := c.measure(s, size, w)
+			c.text(s, x, cy-size, tw+2, size*2, size, w, cl, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
 			x += tw
 		}
 		drawSunGlyph(c, x+ic*0.5, cy, size*0.5, true, cl)
 		x += ic + gTxt
-		drawText(rise)
+		drawText(rise, fRegular)
 		x += gSeg
 		drawSunGlyph(c, x+ic*0.5, cy, size*0.5, false, cl)
 		x += ic + gTxt
-		drawText(set)
+		drawText(set, fRegular)
+		x += gHilo
+		drawText(hilo, fMedium) // мин/макс — чуть жирнее, как акцент
 		return
 	}
 }

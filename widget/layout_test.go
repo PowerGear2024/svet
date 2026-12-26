@@ -33,9 +33,13 @@ func longCases() []view {
 // Ни одна надпись не заходит на другую, на шкалу, на плашку и за край карточки.
 func TestLayoutsDoNotOverlap(t *testing.T) {
 	gdipStart()
-	defer func(s float64) { probe, scale = nil, s; fonts = map[string]uintptr{} }(scale)
-	for _, sc := range []float64{1, 1.25, 1.5, 2} {
-		scale, fonts = sc, map[string]uintptr{}
+	defer func(s, fs float64) { probe, scale, fontScale = nil, s, fs; fonts = map[string]uintptr{} }(scale, fontScale)
+	// (DPI-scale, размер-шрифта): обычный шрифт на всех DPI + максимальный размер
+	// шрифта (fontMax) на паре DPI — чтобы увеличенный текст нигде не налезал.
+	fsMax := float64(fontMax) / 100
+	cases := []struct{ sc, fs float64 }{{1, 1}, {1.25, 1}, {1.5, 1}, {2, 1}, {1, fsMax}, {1.5, fsMax}}
+	for _, cs := range cases {
+		scale, fontScale, fonts = cs.sc, cs.fs, map[string]uintptr{}
 		for layout := 1; layout <= 6; layout++ {
 			w, h := layoutSize(layout)
 			for _, v := range longCases() {
@@ -44,13 +48,13 @@ func TestLayoutsDoNotOverlap(t *testing.T) {
 				rasterize(getSurf(S(w), S(h)), 0, func(c canvas) { drawContent(c, layout, w, h, v) })
 				for i, a := range bs {
 					if a.x < 4 || a.y < 3 || a.x+a.w > w-4 || a.y+a.h > h-3 {
-						t.Errorf("вид %d x%.2f: %q за краем %+v", layout, sc, a.name, a)
+						t.Errorf("вид %d dpi%.2f шрифт%.2f: %q за краем %+v", layout, cs.sc, cs.fs, a.name, a)
 					}
 					for _, b := range bs[i+1:] {
 						ox := math.Min(a.x+a.w, b.x+b.w) - math.Max(a.x, b.x)
 						oy := math.Min(a.y+a.h, b.y+b.h) - math.Max(a.y, b.y)
 						if ox > 0.5 && oy > 0.5 {
-							t.Errorf("вид %d x%.2f: %q × %q (%.1f×%.1f)", layout, sc, a.name, b.name, ox, oy)
+							t.Errorf("вид %d dpi%.2f шрифт%.2f: %q × %q (%.1f×%.1f)", layout, cs.sc, cs.fs, a.name, b.name, ox, oy)
 						}
 					}
 				}

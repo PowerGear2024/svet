@@ -260,10 +260,35 @@ func fontFace(face string) string {
 	return "Segoe UI"
 }
 
+// fontScale — множитель размера ТОЛЬКО мелкого текста (не геометрии). 1.0 для
+// чрома настроек; при рендере содержимого виджета/превью ставится из cfg.Scale.
+var fontScale = 1.0
+
+// fontBigCutoff — кегль, с которого текст считается «крупным» (температура,
+// отсчёт) и НЕ масштабируется: он и так большой, увеличение ломает раскладку.
+const fontBigCutoff = 16.0
+
+// effFont — фактический кегль с учётом размера шрифта: крупные числа не трогаем,
+// растёт только мелкий вторичный текст (подписи, время, город, условие).
+func effFont(size float64) float64 {
+	if size < fontBigCutoff {
+		return size * fontScale
+	}
+	return size
+}
+
+// fontScaleOf — проценты из настроек (cfg.Scale) в множитель кегля.
+func fontScaleOf(pct int) float64 {
+	if pct < 80 || pct > 180 {
+		return 1.0
+	}
+	return float64(pct) / 100
+}
+
 func font(face string, size float64, weight int) uintptr {
 	// Ключ по ПИКСЕЛЬНОЙ высоте: при смене масштаба (супер-сэмплинг, окно
 	// настроек) нужен шрифт другого размера, иначе возьмётся старый из кэша.
-	px := S(size)
+	px := S(effFont(size))
 	k := fmt.Sprintf("%s/%d/%d", face, px, weight)
 	if f, ok := fonts[k]; ok {
 		return f
@@ -300,12 +325,13 @@ func (c canvas) textFit(s string, x, y, w, h, size float64, weight int, cl col, 
 		size -= 0.5
 	}
 	if probe != nil {
+		es := effFont(size) // фактическая высота с учётом размера шрифта
 		tw := math.Min(w, c.measure(s, size, weight))
 		tx := x
 		if flags&DT_CENTER != 0 {
 			tx += (w - tw) / 2
 		}
-		probe("text "+s, tx, y+size*0.24, tw, size)
+		probe("text "+s, tx, y+es*0.24, tw, es)
 	}
 	c.text(s, x, y, w, h, size, weight, cl, flags|DT_END_ELLIPSIS)
 }
