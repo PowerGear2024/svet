@@ -604,15 +604,25 @@ func drawWeatherContent(c canvas, w, h float64, ws weatherState, note string) {
 	// место под крупную температуру и не зажимается при увеличенном шрифте.
 	c.textFit(city, 16, h*0.05, w*0.62, 18, 13.5, fSemibold, cMuted, DT_LEFT|DT_SINGLELINE)
 
-	// иконка + температура — одной центрированной группой
-	iconR := h * 0.125
-	gap := h * 0.06
+	// иконка + температура — одной центрированной группой. Иконка — встроенный
+	// PNG по коду WMO (детальнее); если такой нет — векторный откат.
 	tw := c.measure(temp, ts, fBold)
-	iconW := iconR * 2.9 // с лучами/облаком
+	cyRow := h * 0.40
+	gap := h * 0.05
+	n := wicon(ws.code, ws.isDay)
+	usePNG := n >= 0 && loadWIcon(n) != nil
+	box := ts * 1.35 // сторона квадратной PNG-иконки (чуть крупнее числа)
+	iconW := box
+	if !usePNG {
+		iconW = h * 0.125 * 2.9 // ширина векторной иконки (с лучами/облаком)
+	}
 	groupW := iconW + gap + tw
 	x0 := (w - groupW) / 2
-	cyRow := h * 0.40
-	drawWeatherIcon(c, x0+iconW*0.5, cyRow, iconR, ws.cond, ws.isDay)
+	if usePNG {
+		c.image(n, x0, cyRow-box/2, box, box)
+	} else {
+		drawWeatherIcon(c, x0+iconW*0.5, cyRow, h*0.125, ws.cond, ws.isDay)
+	}
 	c.text(temp, x0+iconW+gap, cyRow-ts*0.85, tw+8, ts*1.7, ts, fBold, cText, DT_LEFT|DT_SINGLELINE|DT_VCENTER)
 
 	c.textFit(label, 10, h*0.64, w-20, 20, 15, fMedium, cText, DT_CENTER|DT_SINGLELINE)
