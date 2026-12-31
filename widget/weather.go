@@ -609,7 +609,7 @@ func drawWeatherContent(c canvas, w, h float64, ws weatherState, note string) {
 	tw := c.measure(temp, ts, fBold)
 	cyRow := h * 0.40
 	gap := h * 0.05
-	n := wicon(ws.code, ws.isDay)
+	n := wiconFor(ws)
 	usePNG := n >= 0 && loadWIcon(n) != nil
 	box := ts * 1.35 // сторона квадратной PNG-иконки (чуть крупнее числа)
 	iconW := box

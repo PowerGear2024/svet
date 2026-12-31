@@ -112,6 +112,44 @@ func wicon(code int, day bool) int {
 	return -1
 }
 
+// Пороги экстремумов для отдельных иконок (значения для климата Украины).
+const (
+	hotC      = 30.0 // жара, °C
+	coldC     = -10.0 // мороз, °C
+	windKmhHi = 40.0 // сильный ветер, км/ч
+	gustKmhHi = 55.0 // шквал/порывы, км/ч
+	blowWind  = 28.0 // ветер для метели, км/ч
+	blowGust  = 40.0 // порывы для метели, км/ч
+)
+
+// wiconFor — иконка с учётом экстремумов поверх кода WMO. Приоритет: метель
+// (снег + сильный ветер) → активные осадки/гроза/туман (иконка по коду) →
+// в сухую погоду: шквал → жара → мороз → обычная иконка по коду. Так редкие
+// явления получают выразительный значок, не перебивая реальные осадки.
+func wiconFor(ws weatherState) int {
+	if ws.cond == condSnow { // снег: при сильном ветре — метель
+		if ws.gustKmh >= blowGust || ws.windKmh >= blowWind {
+			return 15
+		}
+		return wicon(ws.code, ws.isDay)
+	}
+	// «Сухо» — только ясно/малооблачно/облачно: поверх них уместны жара/мороз/ветер.
+	// Дождь, морось, гроза, туман оставляют иконку по коду (осадки важнее).
+	dry := ws.cond == condClear || ws.cond == condPartly || ws.cond == condCloud
+	if dry {
+		if ws.gustKmh >= gustKmhHi || ws.windKmh >= windKmhHi {
+			return 24 // шквалистый ветер
+		}
+		if ws.tempC >= hotC {
+			return 36 // жара
+		}
+		if ws.tempC <= coldC {
+			return 25 // сильный мороз
+		}
+	}
+	return wicon(ws.code, ws.isDay)
+}
+
 // loadWIcon — загрузить (и закешировать) иконку по номеру. nil, если нет/ошибка.
 func loadWIcon(n int) *wimg {
 	if w, ok := wiconCache[n]; ok {
