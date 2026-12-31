@@ -13,6 +13,9 @@ import (
 	"fmt"
 	"image/png"
 	"os"
+	"regexp"
+	"strconv"
+	"strings"
 	"unicode/utf16"
 
 	"svet/boltart"
@@ -20,16 +23,43 @@ import (
 
 const outDir = "../widget"
 
-const (
-	verMajor, verMinor = 1, 4
-	verText            = "1.4.1"
+// Версия берётся из ЕДИНОГО источника — wgtVer в ../widget/update.go, чтобы
+// свойства exe (FileVersion/ProductVersion) не отставали от кода (раньше ресурс
+// застревал на 1.4.1, пока код шёл дальше).
+var (
+	verMajor, verMinor, verPatch int
+	verText                      string
+	manifestXML                  string
+	verStrings                   [][2]string
 )
 
-// manifestXML — обычный манифест десктоп-приложения: запуск без прав админа,
-// поддержка Windows 8–11. Делает exe «нормальной» программой в глазах системы и
-// снижает ложные срабатывания антивирусов на неподписанный бинарник. DPI-режим
-// тут не задаём — его ставит setupDPI() на старте (PerMonitorV2).
-const manifestXML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+// wgtVerRe — вытаскивает номер версии из строки `wgtVer = "1.4.17"`.
+var wgtVerRe = regexp.MustCompile(`wgtVer\s*=\s*"([^"]+)"`)
+
+func readWgtVer() string {
+	if b, err := os.ReadFile("../widget/update.go"); err == nil {
+		if m := wgtVerRe.FindSubmatch(b); m != nil {
+			return string(m[1])
+		}
+	}
+	panic("не удалось прочитать wgtVer из ../widget/update.go")
+}
+
+func setupVersion() {
+	verText = readWgtVer()
+	p := strings.Split(verText, ".")
+	part := func(i int) int {
+		if i < len(p) {
+			n, _ := strconv.Atoi(p[i])
+			return n
+		}
+		return 0
+	}
+	verMajor, verMinor, verPatch = part(0), part(1), part(2)
+	// manifest — обычный десктоп-манифест: запуск без прав админа, Windows 8–11.
+	// Делает exe «нормальной» программой и снижает ложные срабатывания антивирусов.
+	// DPI тут не задаём — его ставит setupDPI() на старте (PerMonitorV2).
+	manifestXML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="Svet.Widget" version="` + verText + `.0" processorArchitecture="amd64"/>
   <description>Світло · Віджет — графіки відключень</description>
@@ -46,22 +76,24 @@ const manifestXML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     </application>
   </compatibility>
 </assembly>`
-
-var verStrings = [][2]string{
-	{"FileDescription", "Світло · Віджет — графіки відключень"},
-	{"ProductName", "Світло · Віджет"},
-	{"CompanyName", "Проект «Свет»"},
-	{"LegalCopyright", "© 2026 Проект «Свет»"},
-	{"Comments", "Лёгкий виджет графиков отключений: статус, шкала, темы, прозрачность"},
-	{"FileVersion", verText + ".0"},
-	{"ProductVersion", verText},
-	{"InternalName", "Widget"},
-	{"OriginalFilename", "Widget.exe"},
+	verStrings = [][2]string{
+		{"FileDescription", "Світло · Віджет — графіки відключень"},
+		{"ProductName", "Світло · Віджет"},
+		{"CompanyName", "Проект «Свет»"},
+		{"LegalCopyright", "© 2026 Проект «Свет»"},
+		{"Comments", "Лёгкий виджет графиков отключений: статус, шкала, темы, прозрачность"},
+		{"FileVersion", verText + ".0"},
+		{"ProductVersion", verText},
+		{"InternalName", "Widget"},
+		{"OriginalFilename", "Widget.exe"},
+	}
 }
 
 var sizes = []int{16, 20, 24, 32, 40, 48, 64, 96, 128, 256}
 
 func main() {
+	setupVersion()
+	fmt.Println("версия ресурса:", verText)
 	var imgs [][]byte
 	for _, s := range sizes {
 		var b bytes.Buffer
@@ -260,10 +292,11 @@ func pad4(b *bytes.Buffer) {
 func versionInfo() []byte {
 	le := binary.LittleEndian
 	var fixed bytes.Buffer
-	ms := uint32(verMajor)<<16 | verMinor
+	ms := uint32(verMajor)<<16 | uint32(verMinor)
+	ls := uint32(verPatch) << 16 // патч в младшем слове, чтобы ресурс показывал 1.4.17, а не 1.4
 	binary.Write(&fixed, le, []uint32{
 		0xFEEF04BD, 0x00010000,
-		ms, 0, ms, 0,
+		ms, ls, ms, ls,
 		0x3F, 0,
 		0x40004, 1, 0,
 		0, 0,

@@ -269,6 +269,15 @@ type noDataErr struct{ error }
 
 func isNoData(err error) bool { _, ok := err.(noDataErr); return ok }
 
+// catch помечает err паникой, если горутина разбора чужих данных упала, —
+// чтобы паника в дочерней горутине не роняла процесс (safeFetch ловит только
+// свою горутину).
+func catch(err *error) {
+	if r := recover(); r != nil && err != nil {
+		*err = fmt.Errorf("разбор: %v", r)
+	}
+}
+
 func loadImage(path, ver string) (map[string][]Interval, error) {
 	key := path + "|" + ver
 	if e, ok := imgCache[key]; ok && time.Since(e.at) < imgTTL {
@@ -357,7 +366,7 @@ func fetchSched(city string, now time.Time) (*Sched, error) {
 	}
 	var fb *Sched
 	var ferr error
-	needFB := energyHost(id) != "" && (primary == nil || perr != nil || (sameQueues(id) && primary.Tomorrow == nil))
+	needFB := energyHost(id) != "" && (primary == nil || perr != nil || (sameQueues(id) && (primary.Today == nil || primary.Tomorrow == nil)))
 	if needFB {
 		fb, ferr = energyFetch(id, now)
 	}
@@ -373,13 +382,16 @@ func fetchUzh(now time.Time) (*Sched, error) {
 	nowMin := now.Hour()*60 + now.Minute()
 
 	var cmdOpt, tOpt, mOpt option
-	var errC, errT error
+	var errC, errT, errM error
 	var wg sync.WaitGroup
 	wg.Add(3)
-	go func() { defer wg.Done(); cmdOpt, errC = getOption("pw_gpv_nek_comand") }()
-	go func() { defer wg.Done(); tOpt, errT = getOption("pw_gpv_image_today") }()
-	go func() { defer wg.Done(); mOpt, _ = getOption("pw_gpv_image_tomorrow") }()
+	// Разбор чужого JSON — под recover: паника в дочерней горутине (safeFetch её
+	// не ловит — другая горутина) становится ошибкой, а не крахом процесса.
+	go func() { defer wg.Done(); defer catch(&errC); cmdOpt, errC = getOption("pw_gpv_nek_comand") }()
+	go func() { defer wg.Done(); defer catch(&errT); tOpt, errT = getOption("pw_gpv_image_today") }()
+	go func() { defer wg.Done(); defer catch(&errM); mOpt, errM = getOption("pw_gpv_image_tomorrow") }()
 	wg.Wait()
+	_ = errM
 	if errC != nil && errT != nil {
 		return nil, errT
 	}
@@ -415,6 +427,12 @@ func fetchUzh(now time.Time) (*Sched, error) {
 		if fc, err := loadImage(mOpt.Value, mOpt.Date); err == nil {
 			s.Tomorrow = &Day{Date: tom, Q: fc, Source: "прогноз облэнерго"}
 		}
+	}
+	// API ответил, но ни сегодня, ни завтра графика нет — это «нет данных», а не
+	// пустой безошибочный Sched: иначе виджет (sameQueues) показал бы «Свет есть
+	// весь день», и запасной источник (OE Zakarpattia) не подхватился бы.
+	if s.Today == nil && s.Tomorrow == nil {
+		return nil, noDataErr{fmt.Errorf("Ужгород: график не опубликован")}
 	}
 	return s, nil
 }

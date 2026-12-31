@@ -22,6 +22,7 @@ var (
 	pDefWindowProc            = user32.NewProc("DefWindowProcW")
 	pGetMessage               = user32.NewProc("GetMessageW")
 	pPeekMessage              = user32.NewProc("PeekMessageW")
+	pMsgWaitEx                = user32.NewProc("MsgWaitForMultipleObjectsEx")
 	pKillTimer                = user32.NewProc("KillTimer")
 	pGetDC                    = user32.NewProc("GetDC")
 	pReleaseDC                = user32.NewProc("ReleaseDC")
@@ -126,7 +127,7 @@ func wptr(s string) uintptr {
 
 // ---------- масштаб DPI ----------
 
-var scale = 1.0
+var scale = 1.0 // масштаб DPI монитора (размер окна и геометрии)
 
 func S(v float64) int      { return int(math.Round(v * scale)) }
 func px(v float64) float64 { return v * scale }
@@ -157,14 +158,19 @@ const (
 	WS_POPUP         = 0x80000000
 	WS_EX_LAYERED    = 0x00080000
 	WS_EX_TOOLWINDOW = 0x00000080
-	WS_EX_TOPMOST    = 0x00000008
-	WS_EX_NOACTIVATE = 0x08000000
+	WS_EX_TOPMOST     = 0x00000008
+	WS_EX_NOACTIVATE  = 0x08000000
+	WS_EX_TRANSPARENT = 0x00000020 // клики проходят насквозь (окно тени)
 
 	SW_HIDE           = 0
 	SW_SHOWNOACTIVATE = 4
 
+	QS_ALLINPUT         = 0x04FF // любой ввод/сообщение будит ожидание
+	MWMO_INPUTAVAILABLE = 0x0004 // вернуться сразу, если сообщение уже есть
+
 	SWP_NOSIZE     = 0x0001
 	SWP_NOMOVE     = 0x0002
+	SWP_NOZORDER   = 0x0004
 	SWP_NOACTIVATE = 0x0010
 	SWP_SHOWWINDOW = 0x0040
 

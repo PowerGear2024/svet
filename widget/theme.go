@@ -1,41 +1,22 @@
 package main
 
-// Темы виджета. 1..5 — прежние цвета. 6..9 — цельные оформления:
-// Стекло, Минимализм, Градиент, Техно. Одна тема красит все 6 видов.
-
-const (
-	lookClassic  = 0
-	lookGlass    = 1
-	lookMinimal  = 2
-	lookGradient = 3
-	lookTechno   = 4
-)
+// Цветовые темы виджета — выбираются в настройках, как вид и шкала.
+// Меняют цвет «есть свет» / «отключение» и фон карточки.
 
 type palette struct {
-	name       string
-	on         col // свет есть / шкала
-	off        col // отключение
-	bg         col // фон карточки
-	look       int
-	text, mute col
-	border     col
-	track      col
-	amber      col
+	name string
+	on   col // свет есть / шкала
+	off  col // отключение
+	bg   col // фон карточки
 }
 
 var palettes = []palette{
-	{"Неон", 0x2EE6C6, 0xF5A623, 0x0A0E15, lookClassic, 0xEAF2FF, 0x8AA0B8, 0x2A3A4E, 0x17222F, 0xF59E0B},
-	{"Бирюза", 0x22D3EE, 0xFB7185, 0x0B1620, lookClassic, 0xEAF2FF, 0x8AA0B8, 0x2A3A4E, 0x17222F, 0xF59E0B},
-	{"Синяя", 0x60A5FA, 0xF59E0B, 0x0C1426, lookClassic, 0xEAF2FF, 0x8AA0B8, 0x2A3A4E, 0x17222F, 0xF59E0B},
-	{"Фиолет", 0xA78BFA, 0xF472B6, 0x140E21, lookClassic, 0xEAF2FF, 0x8AA0B8, 0x2A3A4E, 0x17222F, 0xF59E0B},
-	{"Лайм", 0xA3E635, 0xFB7185, 0x0F1A0E, lookClassic, 0xEAF2FF, 0x8AA0B8, 0x2A3A4E, 0x17222F, 0xF59E0B},
-	{"Стекло", 0x8ED9B0, 0xE7A08C, 0x3C4654, lookGlass, 0xF4F7FB, 0xC5D0DC, 0xD5DEE8, 0x2C3542, 0xE0A070},
-	{"Минимализм", 0x3DDC84, 0xE0A23A, 0x111113, lookMinimal, 0xF5F5F4, 0x8A8A86, 0x2C2C2A, 0x1C1C1B, 0xE0A23A},
-	{"Градиент", 0x9BE7C8, 0xF0C27A, 0x1B4A46, lookGradient, 0xF7FBFF, 0xD5E4EA, 0xFFFFFF, 0x163E3C, 0xF0C27A},
-	{"Техно", 0x3EE0C4, 0xF0A03A, 0x0B1012, lookTechno, 0xF2FBFA, 0x8AA8A6, 0x1C2A2C, 0x121A1C, 0xF0A03A},
+	{"Зелёная", 0x34D399, 0xE11D48, 0x0E1521},
+	{"Бирюза", 0x22D3EE, 0xFB7185, 0x0B1620},
+	{"Синяя", 0x60A5FA, 0xF43F5E, 0x0C1426}, // off был 0xF59E0B == янтарный «возможного» → неразличимо
+	{"Фиолет", 0xA78BFA, 0xF472B6, 0x140E21},
+	{"Лайм", 0xA3E635, 0xFB7185, 0x0F1A0E},
 }
-
-var tLook int
 
 func paletteOf(n int) palette {
 	if n < 1 || n > len(palettes) {
@@ -44,13 +25,104 @@ func paletteOf(n int) palette {
 	return palettes[n-1]
 }
 
-func applyTheme() {
-	p := paletteOf(cfgCopy().Theme)
-	tOn, tOff, tBg = p.on, p.off, p.bg
-	tLook = p.look
-	cText, cMuted, cBorder, cTrack, cAmber = p.text, p.mute, p.border, p.track, p.amber
+// customPalette — палитра из произвольного акцентного цвета (кнопка «случайный»).
+// off делаем контрастным (поворот оттенка), фон — тёмный в тон акценту.
+func customPalette(accent uint32) palette {
+	on := col(accent & 0xFFFFFF)
+	h, _, _ := rgb2hsv(on)
+	oh := mod360(h + 152)
+	if oh > 20 && oh < 56 { // попало в янтарный диапазон «возможного» (cAmber≈38°) — уводим дальше
+		oh = mod360(oh + 45)
+	}
+	off := hsv2col(oh, 0.74, 0.92)
+	bg := hsv2col(h, 0.42, 0.09)
+	return palette{"свой", on, off, bg}
 }
 
-func themeLook() int { return tLook }
+// activePalette — текущая палитра: кастомный цвет, если задан, иначе пресет.
+func activePalette() palette {
+	c := cfgCopy()
+	if c.Accent != 0 {
+		return customPalette(c.Accent)
+	}
+	return paletteOf(c.Theme)
+}
 
-func classicLook() bool { return tLook == lookClassic }
+func applyTheme() {
+	p := activePalette()
+	tOn, tOff, tBg = p.on, p.off, p.bg
+}
+
+func mod360(h float64) float64 {
+	for h < 0 {
+		h += 360
+	}
+	for h >= 360 {
+		h -= 360
+	}
+	return h
+}
+
+func rgb2hsv(c col) (h, s, v float64) {
+	r := float64((c>>16)&0xff) / 255
+	g := float64((c>>8)&0xff) / 255
+	b := float64(c&0xff) / 255
+	mx, mn := r, r
+	if g > mx {
+		mx = g
+	}
+	if b > mx {
+		mx = b
+	}
+	if g < mn {
+		mn = g
+	}
+	if b < mn {
+		mn = b
+	}
+	v = mx
+	d := mx - mn
+	if mx > 0 {
+		s = d / mx
+	}
+	if d == 0 {
+		return 0, s, v
+	}
+	switch mx {
+	case r:
+		h = (g - b) / d
+		if g < b {
+			h += 6
+		}
+	case g:
+		h = (b-r)/d + 2
+	default:
+		h = (r-g)/d + 4
+	}
+	return h * 60, s, v
+}
+
+func hsv2col(h, s, v float64) col {
+	h = mod360(h) / 60
+	i := int(h)
+	f := h - float64(i)
+	p := v * (1 - s)
+	q := v * (1 - s*f)
+	t := v * (1 - s*(1-f))
+	var r, g, b float64
+	switch i {
+	case 0:
+		r, g, b = v, t, p
+	case 1:
+		r, g, b = q, v, p
+	case 2:
+		r, g, b = p, v, t
+	case 3:
+		r, g, b = p, q, v
+	case 4:
+		r, g, b = t, p, v
+	default:
+		r, g, b = v, p, q
+	}
+	return col(uint32(r*255+0.5)<<16 | uint32(g*255+0.5)<<8 | uint32(b*255+0.5))
+}
